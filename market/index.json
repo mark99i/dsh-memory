@@ -45,11 +45,11 @@
       "versions": [
         {
           "version": "1.0.0",
-          "publishTimestamp": 1797467659,
+          "publishTimestamp": 1797467774,
           "source": {
             "type": "git",
             "url": "https://github.com/mark99i/dsh-memory",
-            "commit": "b287a50212c3919da4b9471a351779264cdf8406"
+            "commit": "b20863e9cc734cdaeb8685b4f27bd1b46bff3515"
           },
           "engines": {
             "dsh": "*"
