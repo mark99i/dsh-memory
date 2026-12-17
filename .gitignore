@@ -1,0 +1,17 @@
+# Dependencies and local link-install symlinks.
+node_modules/
+# Packed artifacts.
+*.tgz
+# Logs and caches.
+npm-debug.log*
+*.log
+.npm/
+# Editor and OS noise.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+# Lockfiles are not committed; dependencies resolve from package.json.
+package-lock.json
+pnpm-lock.yaml
+yarn.lock

@@ -1,0 +1,125 @@
+# Long-term and active memory — implementation details
+
+Below, a run means one open turn of a session: the user request together with
+all its tool calls and model steps.
+
+The memory concept is based on the Agora client:
+[newo-ether/Agora](https://github.com/newo-ether/Agora). This plugin is an
+independent implementation of the same concept and does not include Agora code.
+
+## Components
+
+- **`index.js`** — plugin entry. Resolves the workspace per session through
+  `ctx.workingDirectory`, caches one `MemoryStore` per workspace, registers the
+  two runtime-context contributions and the six tools. Everything is registered
+  through `ctx.effect`, so unloading the row removes all contributions.
+- **`store.js`** — `MemoryStore`, the only owner of `.memory/`. It normalizes
+  memory entry names, resolves paths inside the directory, filters and sorts
+  memory entries, reads line ranges, applies `replaceLines`, writes atomically,
+  and serializes mutations with a per-store promise mutex. It also rejects a
+  non-directory `.memory` entry (including a symlink) and non-regular memory
+  entry files.
+- **`context.js`** — `MemoryContext` and runtime-context block rendering. It
+  captures `.active.md` and sorted memory entry names once per run and caches
+  the snapshot by session and open turn.
+- **`tools.js`** — `MemoryTools`, the six tool definitions, and the model
+  guidance carried by tool and parameter descriptions. Tool bodies validate and
+  act only through `MemoryStore`; they never touch files directly.
+
+## Runtime-context mapping
+
+The plugin registers two `ctx.systemPrompt.context` contributions:
+
+| Name | Order | Required | Content |
+|---|---|---|---|
+| `memory:active` | 130 | yes | `<active_memory>` block; always non-empty for a session |
+| `memory:index` | 140 | yes | `<memory_index>` block; empty string when there are no memory entries |
+
+Both use `interpolate: false`, so literal `{{...}}` in memory is never treated
+as a prompt variable. DSH renders the contributions inside its standard
+user-role `<system-reminder>` runtime-context snapshot and manages that record
+as durable conversation state. DSH logs the snapshot after the run's claimed
+user messages; when the contribution text changes, a newer snapshot replaces
+the earlier one. The wrapper adds its own introduction and replacement wording.
+DSH also retains the snapshot across history compaction and re-emits it when
+the retained record is removed; the plugin does not write session events
+itself.
+
+Freezing uses `ctx.agents.turnBoundaryOf(session)`. When a turn is open, the
+first runtime-context assembly of that turn calls `MemoryContext.capture()`
+and stores the snapshot; later assemblies in the same turn return it unchanged.
+The next turn has a new turn number and captures again. Outside an open turn
+the provider reads current state on each call. Capture failures (unreadable
+directory or file) are logged and degrade to empty memory rather than failing
+prompt assembly.
+
+No system-prompt section is registered. Guidance for active memory and memory
+entries — including reading before `replaceLines`, the active-memory heading
+rule, and the confirmation reminders — lives in the tool and parameter
+descriptions, next to the actions it governs.
+
+## Tool outputs
+
+| Tool | Canonical value | Text shown to the model |
+|---|---|---|
+| `memory_list` | `{type, files:[{name, modified}]}` | compact JSON of the value |
+| `memory_read` | `{name, modified, offset, totalLines, truncated, lines}` | `memory entry <name>, modified <iso>, lines <a>-<b> of <n>` plus `N: text` lines and a truncation hint |
+| `memory_edit` | `{created, name, modified, linesReplaced?}` | `memory entry created|updated: <name>` plus `withLines`, the shift (or `no line-number shift`), and the new total |
+| `memory_delete` | `{deleted}` | `memory entry deleted: <name>` |
+| `active_memory_read` | `{exists, modified?, offset, totalLines, truncated, lines}` | active-memory header plus `N: text` lines, or `active memory is empty (no .active.md file)` |
+| `active_memory_edit` | `{created, modified, linesReplaced?}` | `active memory created|updated` plus `withLines`, the shift (or `no line-number shift`), and the new total |
+
+All values conform to the `output.schema` of their definition. Validation
+failures throw `MemoryError`; the DSH tool pipeline surfaces them as
+`isError: true` with the message text. Reads and listing are marked
+concurrency-safe; mutations are exclusive.
+
+## `replaceLines` semantics
+
+Lines are 1-based and inclusive. `old.split('\n')` with the empty-text rule
+(`""` is zero lines) defines the current lines; `content` is split the same
+way, so empty `content` removes the selected lines. The new content is the
+prefix, replacement, and suffix joined with `\n`. `linesReplaced` reports
+`from`, `to`, `withLines`, `delta = newLines - oldLines`, and `totalLines`.
+Bounds are checked against the current file; errors include the current line
+count. `replaceLines` requires the target to exist; an explicitly blank string
+is invalid, not treated as omitted. Without `replaceLines`, `content` replaces
+the whole text, including empty content; this also applies when `new_name`
+renames the memory entry in the same edit.
+
+## Concurrency and atomic writes
+
+Every mutation acquires the store mutex, so two tool calls in one workspace
+mutate one after the other. The write path is: ensure `.memory/`, create a
+unique hidden `.tmp` file in the same directory, write UTF-8, `fsync`, close,
+then `rename` over the target. Failures close and unlink the temporary file and
+leave the target unchanged. There are no version checks or etags: the last
+write wins.
+
+For a rename, the new file is written atomically first and the old file is
+unlinked after that. If the unlink fails, the new copy is removed on a
+best-effort basis and the operation reports the error.
+
+## Verification
+
+`node --test test/` runs 37 tests against a temporary workspace: name and range
+validation, active-memory and memory entry CRUD, rename conflicts, listing
+filters and sorting, truncation, atomic-write failure behavior, serialized
+concurrent writes, symlinked-memory and non-file-entry rejection,
+runtime-context freezing, tool execution/rendering, argument validation,
+registration rollback, workspace sharing and isolation, plugin lifecycle, and
+the absence of third-party imports. The tests use a fake Cordis context.
+
+The implementation targets the installed DSH 0.3.0-rc.3 APIs inspected through
+`cordis_inspect` and package sources: `ctx.systemPrompt.context()`,
+`ctx.tools.register()`, `ctx.agents.turnBoundaryOf()`, and
+`ctx.workingDirectory.get()`. Live rendering inside a model request and the
+Plugins detail page require enabling the plugin and opening a session; the unit
+suite does not verify them.
+
+The context orders `130` and `140` are fixed numbers chosen for gaps in the
+current DSH ordering; `engines.dsh` is `*` per plugin guidance, so recheck those
+placements against the ordering tables on a DSH upgrade. Memory is local to the
+Host at the session's working-directory path; non-local execution hosts and
+DSH's working-directory recovery ordering are documented limitations rather
+than routed behavior.

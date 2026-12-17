@@ -1,0 +1,5 @@
+# dsh-memory: active memory in runtime context plus memory_* tools over the
+# workspace's .memory/ directory. The row has no settings and needs no config.
+- insert:
+    - id: memory
+      name: 'dsh-memory'

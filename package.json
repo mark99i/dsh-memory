@@ -1,0 +1,61 @@
+{
+  "name": "dsh-memory",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Long-term and active memory for DeepSeek Harness: active memory delivered as runtime context, Markdown memory entries in .memory/, and six memory tools without version conflicts. Memory concept based on the Agora client: https://github.com/newo-ether/Agora.",
+  "license": "MIT",
+  "author": "Mark Smirnow <mark-smirnow@ya.ru>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mark99i/dsh-memory.git"
+  },
+  "homepage": "https://github.com/mark99i/dsh-memory#readme",
+  "bugs": {
+    "url": "https://github.com/mark99i/dsh-memory/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "plugin",
+    "memory",
+    "active-memory",
+    "long-term-memory"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./store.js": "./store.js",
+    "./context.js": "./context.js",
+    "./tools.js": "./tools.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "store.js",
+    "context.js",
+    "tools.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.ru.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": "*"
+  }
+}

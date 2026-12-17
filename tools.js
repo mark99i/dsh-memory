@@ -1,0 +1,370 @@
+import { MemoryError } from './store.js'
+
+export const MEMORY_TOOL_NAMES = Object.freeze([
+  'memory_list',
+  'memory_read',
+  'memory_edit',
+  'memory_delete',
+  'active_memory_read',
+  'active_memory_edit',
+])
+
+const lineSchema = {
+  type: 'object',
+  properties: {
+    number: { type: 'integer' },
+    text: { type: 'string' },
+  },
+  required: ['number', 'text'],
+  additionalProperties: false,
+}
+
+const linesSchema = {
+  type: 'array',
+  items: lineSchema,
+}
+
+const linesReplacedSchema = {
+  type: 'object',
+  properties: {
+    from: { type: 'integer' },
+    to: { type: 'integer' },
+    withLines: { type: 'integer' },
+    delta: { type: 'integer' },
+    totalLines: { type: 'integer' },
+  },
+  required: ['from', 'to', 'withLines', 'delta', 'totalLines'],
+  additionalProperties: false,
+}
+
+const entrySummarySchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    modified: { type: 'string' },
+  },
+  required: ['name', 'modified'],
+  additionalProperties: false,
+}
+
+const MEMORY_ENTRY_NAME_DESCRIPTION = 'Memory entry name; ".md" is appended when missing; must not contain "/", "\\", or control characters and must not start with "." or be ".active".'
+
+/** Build one text content block. */
+function text(content) {
+  return [{ type: 'text', text: content }]
+}
+
+/** Reject non-object or unknown tool arguments against the declared schema. */
+function validateArguments(args, allowed) {
+  const record = args === undefined ? {} : args
+  if (record === null || typeof record !== 'object' || Array.isArray(record)) {
+    throw new MemoryError('arguments must be a JSON object')
+  }
+  const unknown = Object.keys(record).filter((key) => !allowed.includes(key))
+  if (unknown.length > 0) {
+    const allowedText = allowed.length === 0 ? '(none)' : allowed.join(', ')
+    throw new MemoryError(`unknown argument${unknown.length === 1 ? '' : 's'} ${unknown.map((key) => `"${key}"`).join(', ')}; allowed arguments: ${allowedText}`)
+  }
+}
+
+/** Throw when the caller has already cancelled the tool call. */
+function throwIfAborted(exec) {
+  exec?.signal?.throwIfAborted?.()
+}
+
+/** Format a line count with the correct English plural. */
+function pluralLines(count) {
+  return `${count} line${count === 1 ? '' : 's'}`
+}
+
+/** Describe the returned line range for the model. */
+function describeRange(rows, offset, totalLines) {
+  if (totalLines === 0) return '0 lines'
+  const start = Number.isInteger(offset) ? offset : 1
+  if (rows.length === 0) return `no lines at offset ${start} (${pluralLines(totalLines)} total)`
+  return `lines ${rows[0].number}-${rows[rows.length - 1].number} of ${totalLines}`
+}
+
+/** Return the next offset for a truncation hint. */
+function nextOffsetOf(rows, offset) {
+  const start = Number.isInteger(offset) ? offset : 1
+  return rows.length === 0 ? start : rows[rows.length - 1].number + 1
+}
+
+/** Render the line-shift suffix for edit results. */
+function renderLinesReplaced(replaced, subject) {
+  if (replaced === undefined || replaced === null) return ''
+  const { from, to, withLines, delta, totalLines } = replaced
+  const shift = delta === 0
+    ? 'no line-number shift'
+    : `later line numbers shift by ${delta > 0 ? `+${delta}` : `${delta}`}`
+  return ` (lines ${from}-${to} replaced with ${pluralLines(withLines)}, ${shift}; ${subject} now has ${pluralLines(totalLines)})`
+}
+
+/** Render a memory entry read result with numbered lines and a truncation hint. */
+function renderEntryRead(value) {
+  const rows = Array.isArray(value?.lines) ? value.lines : []
+  const total = Number(value?.totalLines ?? 0)
+  const modified = typeof value?.modified === 'string' ? `, modified ${value.modified}` : ''
+  const head = `memory entry ${value?.name ?? ''}${modified}, ${describeRange(rows, value?.offset, total)}`
+  const body = rows.map((line) => `${line.number}: ${line.text}`).join('\n')
+  const tail = value?.truncated === true
+    ? `\n(truncated; call memory_read with offset ${nextOffsetOf(rows, value?.offset)} for the next lines)`
+    : ''
+  return body === '' ? head : `${head}\n${body}${tail}`
+}
+
+/** Render an active-memory read result. */
+function renderActiveMemoryRead(value) {
+  if (value?.exists !== true) return 'active memory is empty (no .active.md file)'
+  const rows = Array.isArray(value?.lines) ? value.lines : []
+  const total = Number(value?.totalLines ?? 0)
+  const modified = typeof value?.modified === 'string' ? `, modified ${value.modified}` : ''
+  const head = `active memory${modified}, ${describeRange(rows, value?.offset, total)}`
+  const body = rows.map((line) => `${line.number}: ${line.text}`).join('\n')
+  const tail = value?.truncated === true
+    ? `\n(truncated; call active_memory_read with offset ${nextOffsetOf(rows, value?.offset)} for the next lines)`
+    : ''
+  return body === '' ? head : `${head}\n${body}${tail}`
+}
+
+export class MemoryTools {
+  #storeFor
+  #definitions
+
+  /** @param {{ storeFor: (agent: object | undefined) => object }} options */
+  constructor({ storeFor }) {
+    if (typeof storeFor !== 'function') throw new TypeError('MemoryTools requires a storeFor(agent) function')
+    this.#storeFor = storeFor
+    this.#definitions = this.#createDefinitions()
+  }
+
+  get definitions() {
+    return this.#definitions
+  }
+
+  /** Register all six tools and return one disposer that removes them. */
+  register(toolsService) {
+    const disposers = []
+    try {
+      for (const definition of this.#definitions) {
+        disposers.push(toolsService.register(definition))
+      }
+    } catch (error) {
+      for (const dispose of disposers.reverse()) dispose()
+      throw error
+    }
+    return () => {
+      for (const dispose of disposers.reverse()) dispose()
+    }
+  }
+
+  /** Build the six tool definitions bound to this instance's store resolver. */
+  #createDefinitions() {
+    return [
+      {
+        name: 'memory_list',
+        description: 'List memory entries: Markdown files, as names with last-modified times, sorted by name. Content is omitted; the list is live during a run. Use memory_read with a name to read a memory entry, and memory_edit to create or change one.',
+        parameters: {
+          type: 'object',
+          properties: {},
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              type: { type: 'string' },
+              files: { type: 'array', items: entrySummarySchema },
+            },
+            required: ['type', 'files'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(JSON.stringify(value)),
+        },
+        isConcurrencySafe: () => true,
+        execute: async (args, exec) => {
+          validateArguments(args, [])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return { type: 'memory_list', files: store.listEntries() }
+        },
+      },
+      {
+        name: 'memory_read',
+        description: 'Read one memory entry by name: line-numbered Markdown with the entry\'s canonical name, modified time, total line count, and a truncation hint when more lines remain. Use offset and limit to read a line range.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: MEMORY_ENTRY_NAME_DESCRIPTION },
+            offset: { type: 'integer', description: '1-based first line to return. Defaults to 1.' },
+            limit: { type: 'integer', description: 'Maximum number of lines to return. Defaults to 2000.' },
+          },
+          required: ['name'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              modified: { type: 'string' },
+              offset: { type: 'integer' },
+              totalLines: { type: 'integer' },
+              truncated: { type: 'boolean' },
+              lines: linesSchema,
+            },
+            required: ['name', 'modified', 'offset', 'totalLines', 'truncated', 'lines'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(renderEntryRead(value)),
+        },
+        isConcurrencySafe: () => true,
+        execute: async (args, exec) => {
+          validateArguments(args, ['name', 'offset', 'limit'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return store.readEntry(args?.name, args?.offset, args?.limit)
+        },
+      },
+      {
+        name: 'memory_edit',
+        description: 'Create or update a memory entry in Markdown. Without replaceLines or new_name: creates the entry when absent, otherwise replaces the whole content. On an existing memory entry, replaceLines replaces just the selected lines (reporting the new line count and shift) and new_name renames it in the same edit. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: MEMORY_ENTRY_NAME_DESCRIPTION },
+            content: { type: 'string', description: 'The full new Markdown content for the memory entry, or the replacement text for the lines in replaceLines. Empty without replaceLines clears the entry (even when new_name is set); empty with replaceLines deletes those lines.' },
+            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Requires an existing memory entry; read it first. A blank string is invalid.' },
+            new_name: { type: 'string', description: 'Rename the existing memory entry to this name (".md" is appended when missing). Requires an existing entry. Fails if another entry already uses the name. The name must not contain "/", "\\", or control characters and must not start with "." or be ".active".' },
+          },
+          required: ['name', 'content'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              created: { type: 'boolean' },
+              name: { type: 'string' },
+              modified: { type: 'string' },
+              linesReplaced: linesReplacedSchema,
+            },
+            required: ['created', 'name', 'modified'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(
+            `memory entry ${value?.created === true ? 'created' : 'updated'}: ${value?.name ?? ''}${renderLinesReplaced(value?.linesReplaced, 'the memory entry')}`,
+          ),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          validateArguments(args, ['name', 'content', 'replaceLines', 'new_name'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return store.writeEntry(args?.name, args?.content, args?.replaceLines, args?.new_name)
+        },
+      },
+      {
+        name: 'memory_delete',
+        description: 'Delete one memory entry by name. Ask the user before deleting existing content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: MEMORY_ENTRY_NAME_DESCRIPTION },
+          },
+          required: ['name'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              deleted: { type: 'string' },
+            },
+            required: ['deleted'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(`memory entry deleted: ${value?.deleted ?? ''}`),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          validateArguments(args, ['name'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return store.deleteEntry(args?.name)
+        },
+      },
+      {
+        name: 'active_memory_read',
+        description: 'Read active memory as line-numbered Markdown with its existence, modified time, total line count, and a truncation hint when more lines remain. Use offset and limit for a line range. The runtime-context block may be stale until the next run.',
+        parameters: {
+          type: 'object',
+          properties: {
+            offset: { type: 'integer', description: '1-based first line to return. Defaults to 1.' },
+            limit: { type: 'integer', description: 'Maximum number of lines to return. Defaults to 2000.' },
+          },
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              exists: { type: 'boolean' },
+              modified: { type: 'string' },
+              offset: { type: 'integer' },
+              totalLines: { type: 'integer' },
+              truncated: { type: 'boolean' },
+              lines: linesSchema,
+            },
+            required: ['exists', 'offset', 'totalLines', 'truncated', 'lines'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(renderActiveMemoryRead(value)),
+        },
+        isConcurrencySafe: () => true,
+        execute: async (args, exec) => {
+          validateArguments(args, ['offset', 'limit'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return store.readActiveMemory(args?.offset, args?.limit)
+        },
+      },
+      {
+        name: 'active_memory_edit',
+        description: 'Create or update active memory. Without replaceLines: creates active memory when empty, otherwise replaces the whole text. On existing active memory, replaceLines replaces the selected lines and reports the new line count and shift. Active memory is included in runtime context at the start of each run; an edit during this run becomes visible in the next run. Keep it short: stable facts, preferences, and an index of memory entries. Do not add a top-level heading such as "# Active memory": the runtime-context <active_memory> block already labels it. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
+        parameters: {
+          type: 'object',
+          properties: {
+            content: { type: 'string', description: 'The full new Markdown text, or the replacement text for the lines in replaceLines. Empty without replaceLines clears active memory; empty with replaceLines deletes those lines. Do not include a top-level heading such as "# Active memory".' },
+            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Requires an existing file; read it first with active_memory_read. A blank string is invalid.' },
+          },
+          required: ['content'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              created: { type: 'boolean' },
+              modified: { type: 'string' },
+              linesReplaced: linesReplacedSchema,
+            },
+            required: ['created', 'modified'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(
+            `active memory ${value?.created === true ? 'created' : 'updated'}${renderLinesReplaced(value?.linesReplaced, 'active memory')}`,
+          ),
+        },
+        isConcurrencySafe: () => false,
+        execute: async (args, exec) => {
+          validateArguments(args, ['content', 'replaceLines'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return store.editActiveMemory(args?.content, args?.replaceLines)
+        },
+      },
+    ]
+  }
+}
