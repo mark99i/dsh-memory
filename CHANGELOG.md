@@ -2,6 +2,23 @@
 
 Notable changes to **Long-term and active memory** (`dsh-memory`). Versions follow Semantic Versioning.
 
+## [1.1.0] — 2026-12-17
+
+### Added
+
+- Optional `append: boolean` on `memory_edit` and `active_memory_edit`:
+  appends content as new lines, inserts a newline before content when the
+  existing text does not end with one, creates a missing target, and reports
+  `appended: {lines, newlineInserted, totalLines}`.
+- `append: true` cannot be combined with `replaceLines`; in `memory_edit` it
+  also cannot be combined with `new_name`; empty append content is rejected.
+
+### Changed
+
+- Tool descriptions state that `replaceLines` replaces exactly the selected
+  lines and never inserts, and document the append mode and newline rule.
+- Test suite expanded to 41 tests.
+
 ## [1.0.0] — 2026-12-17
 
 ### Added

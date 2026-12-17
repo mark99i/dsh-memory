@@ -15,10 +15,10 @@ independent implementation of the same concept and does not include Agora code.
   through `ctx.effect`, so unloading the row removes all contributions.
 - **`store.js`** — `MemoryStore`, the only owner of `.memory/`. It normalizes
   memory entry names, resolves paths inside the directory, filters and sorts
-  memory entries, reads line ranges, applies `replaceLines`, writes atomically,
-  and serializes mutations with a per-store promise mutex. It also rejects a
-  non-directory `.memory` entry (including a symlink) and non-regular memory
-  entry files.
+  memory entries, reads line ranges, applies `replaceLines`, appends content,
+  writes atomically, and serializes mutations with a per-store promise mutex. It
+  also rejects a non-directory `.memory` entry (including a symlink) and
+  non-regular memory entry files.
 - **`context.js`** — `MemoryContext` and runtime-context block rendering. It
   captures `.active.md` and sorted memory entry names once per run and caches
   the snapshot by session and open turn.
@@ -64,10 +64,10 @@ descriptions, next to the actions it governs.
 |---|---|---|
 | `memory_list` | `{type, files:[{name, modified}]}` | compact JSON of the value |
 | `memory_read` | `{name, modified, offset, totalLines, truncated, lines}` | `memory entry <name>, modified <iso>, lines <a>-<b> of <n>` plus `N: text` lines and a truncation hint |
-| `memory_edit` | `{created, name, modified, linesReplaced?}` | `memory entry created|updated: <name>` plus `withLines`, the shift (or `no line-number shift`), and the new total |
+| `memory_edit` | `{created, name, modified, linesReplaced?, appended?}` | `memory entry created|updated|appended: <name>` plus `withLines`/shift or `appended` details and the new total |
 | `memory_delete` | `{deleted}` | `memory entry deleted: <name>` |
 | `active_memory_read` | `{exists, modified?, offset, totalLines, truncated, lines}` | active-memory header plus `N: text` lines, or `active memory is empty (no .active.md file)` |
-| `active_memory_edit` | `{created, modified, linesReplaced?}` | `active memory created|updated` plus `withLines`, the shift (or `no line-number shift`), and the new total |
+| `active_memory_edit` | `{created, modified, linesReplaced?, appended?}` | `active memory created|updated|appended` plus `withLines`/shift or `appended` details and the new total |
 
 All values conform to the `output.schema` of their definition. Validation
 failures throw `MemoryError`; the DSH tool pipeline surfaces them as
@@ -85,7 +85,27 @@ Bounds are checked against the current file; errors include the current line
 count. `replaceLines` requires the target to exist; an explicitly blank string
 is invalid, not treated as omitted. Without `replaceLines`, `content` replaces
 the whole text, including empty content; this also applies when `new_name`
-renames the memory entry in the same edit.
+renames the memory entry in the same edit. `replaceLines` never inserts lines;
+use `append` to add lines without replacing existing ones.
+
+## Append semantics
+
+`append: true` appends `content` after existing text. If the existing text is
+non-empty and does not end with `\n`, one `\n` is inserted before `content`;
+otherwise `content` follows directly. Empty existing text or a missing target
+gets `content` as-is, and a missing target is created. No trailing newline is
+added after `content`. Empty `content` is rejected. `append: true` cannot be
+combined with `replaceLines`; in `memory_edit` it also cannot be combined with
+`new_name`.
+
+For an existing target the result carries
+`appended: {lines, newlineInserted, totalLines}`. `lines` is the line count of
+the appended content under the existing `splitLines` rule (`""` is zero lines),
+`newlineInserted` records whether the separating newline was added, and
+`totalLines` is the line count after the append. The rendered label is
+`memory entry appended: <name>` or `active memory appended`; the suffix names
+the appended line count, the newline-insertion fact when present, and the new
+total.
 
 ## Concurrency and atomic writes
 
@@ -102,13 +122,14 @@ best-effort basis and the operation reports the error.
 
 ## Verification
 
-`node --test test/` runs 37 tests against a temporary workspace: name and range
-validation, active-memory and memory entry CRUD, rename conflicts, listing
-filters and sorting, truncation, atomic-write failure behavior, serialized
-concurrent writes, symlinked-memory and non-file-entry rejection,
-runtime-context freezing, tool execution/rendering, argument validation,
-registration rollback, workspace sharing and isolation, plugin lifecycle, and
-the absence of third-party imports. The tests use a fake Cordis context.
+`node --test test/*.test.mjs` runs 41 tests against a temporary workspace: name
+and range validation, active-memory and memory entry CRUD, append/newline
+semantics, rename conflicts, listing filters and sorting, truncation,
+atomic-write failure behavior, serialized concurrent writes, symlinked-memory
+and non-file-entry rejection, runtime-context freezing, tool
+execution/rendering, argument validation, registration rollback, workspace
+sharing and isolation, plugin lifecycle, and the absence of third-party
+imports. The tests use a fake Cordis context.
 
 The implementation targets the installed DSH 0.3.0-rc.3 APIs inspected through
 `cordis_inspect` and package sources: `ctx.systemPrompt.context()`,

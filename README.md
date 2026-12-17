@@ -76,17 +76,19 @@ overwriting content. No separate system-prompt section is registered.
 |---|---|---|
 | `memory_list` | none | JSON `{"type":"memory_list","files":[{"name":"facts.md","modified":"..."}]}`; live, content omitted |
 | `memory_read` | `name`; optional `offset` (default 1), `limit` (default 2000) | `{name, modified, offset, totalLines, truncated, lines}`; numbered lines; missing entry is an error |
-| `memory_edit` | `name`, `content`; optional `replaceLines`, `new_name` | `{created, name, modified, linesReplaced?}`; create or update; rename in the same call |
+| `memory_edit` | `name`, `content`; optional `replaceLines`, `new_name`, `append` | `{created, name, modified, linesReplaced?, appended?}`; create, update, or append; rename in the same call (except with append) |
 | `memory_delete` | `name` | `{deleted: name}`; missing entry is an error |
 | `active_memory_read` | optional `offset`, `limit` | `{exists, modified?, offset, totalLines, truncated, lines}`; missing file is not an error |
-| `active_memory_edit` | `content`; optional `replaceLines` | `{created, modified, linesReplaced?}` |
+| `active_memory_edit` | `content`; optional `replaceLines`, `append` | `{created, modified, linesReplaced?, appended?}` |
 
-`memory_edit` without `replaceLines` or `new_name` creates the memory entry
+`memory_edit` without `replaceLines`, `append`, or `new_name` creates the entry
 when the file is absent and overwrites it when present. `replaceLines` and
-`new_name` require an existing memory entry. Renaming to a name that another
-memory entry already uses is rejected. `content` is required in every
-`memory_edit` and `active_memory_edit` call and may be empty: without
-`replaceLines` an empty `content` clears the memory entry (even when `new_name`
+`new_name` require an existing memory entry; `append: true` creates the entry
+when absent. `append: true` cannot be combined with `replaceLines` or
+`new_name` (for `active_memory_edit`, only with `replaceLines`). Renaming to a
+name that another memory entry already uses is rejected. `content` is required
+and may be empty, except with `append: true`, where empty content is rejected:
+without `replaceLines` an empty `content` clears the entry (even when `new_name`
 renames it) or active memory; with `replaceLines` it deletes the selected lines.
 
 Write active memory as short facts or bullets without a top-level
@@ -112,7 +114,31 @@ A blank `replaceLines` string is invalid, not treated as omitted. An empty
 `content` with `replaceLines` deletes the selected lines. Invalid
 format, `N < 1`, `M < N`, or `M > totalLines` is an error that includes the
 current line count; `replaceLines` on a missing memory entry or missing active
-memory file is an error that leaves files unchanged.
+memory file is an error that leaves files unchanged. `replaceLines` never
+inserts lines; to add lines without replacing existing ones, use `append`.
+
+## Append
+
+Set `append: true` to add `content` after existing text instead of replacing
+it:
+
+- if the existing text is non-empty and does not end with `\n`, one `\n` is
+  inserted before `content`;
+- if the existing text ends with `\n`, `content` is appended directly;
+- if the existing text is empty or the target is absent, `content` is written
+  as-is; a missing target is created (`created: true`);
+- no trailing newline is added after `content`;
+- empty `content` is rejected; `append: true` cannot be combined with
+  `replaceLines` or `new_name` (`memory_edit`), or with `replaceLines`
+  (`active_memory_edit`).
+
+For an existing target the result includes
+`appended: {lines, newlineInserted, totalLines}`, and the rendered text names
+the mode, for example:
+`memory entry appended: facts.md (1 line appended, newline inserted before content; the memory entry now has 2 lines)`
+or `active memory appended (1 line appended, newline inserted before content; active memory now has 2 lines)`.
+Appending `"three"` to `"one\ntwo"` yields `"one\ntwo\nthree"` and
+`{lines: 1, newlineInserted: true, totalLines: 3}`.
 
 ## Writes and concurrency
 
@@ -176,10 +202,11 @@ node --test test/*.test.mjs
 ```
 
 The suite covers store semantics (active memory, memory entries, line ranges,
-renames, atomic writes, serialization), runtime-context freezing, tool execution
-and rendering, argument validation, registration rollback, workspace isolation,
-plugin lifecycle, and the absence of third-party imports. It uses a fake Cordis
-context; enabling the plugin in a live DSH profile is a separate step.
+append and newline handling, renames, atomic writes, serialization),
+runtime-context freezing, tool execution and rendering, argument validation,
+registration rollback, workspace isolation, plugin lifecycle, and the absence
+of third-party imports. It uses a fake Cordis context; enabling the plugin in a
+live DSH profile is a separate step.
 
 ## Files
 

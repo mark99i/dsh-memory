@@ -37,6 +37,17 @@ const linesReplacedSchema = {
   additionalProperties: false,
 }
 
+const appendedSchema = {
+  type: 'object',
+  properties: {
+    lines: { type: 'integer' },
+    newlineInserted: { type: 'boolean' },
+    totalLines: { type: 'integer' },
+  },
+  required: ['lines', 'newlineInserted', 'totalLines'],
+  additionalProperties: false,
+}
+
 const entrySummarySchema = {
   type: 'object',
   properties: {
@@ -99,6 +110,14 @@ function renderLinesReplaced(replaced, subject) {
     ? 'no line-number shift'
     : `later line numbers shift by ${delta > 0 ? `+${delta}` : `${delta}`}`
   return ` (lines ${from}-${to} replaced with ${pluralLines(withLines)}, ${shift}; ${subject} now has ${pluralLines(totalLines)})`
+}
+
+/** Render the append suffix for edit results. */
+function renderAppended(appended, subject) {
+  if (appended === undefined || appended === null) return ''
+  const parts = [`${pluralLines(appended.lines)} appended`]
+  if (appended.newlineInserted === true) parts.push('newline inserted before content')
+  return ` (${parts.join(', ')}; ${subject} now has ${pluralLines(appended.totalLines)})`
 }
 
 /** Render a memory entry read result with numbered lines and a truncation hint. */
@@ -229,14 +248,15 @@ export class MemoryTools {
       },
       {
         name: 'memory_edit',
-        description: 'Create or update a memory entry in Markdown. Without replaceLines or new_name: creates the entry when absent, otherwise replaces the whole content. On an existing memory entry, replaceLines replaces just the selected lines (reporting the new line count and shift) and new_name renames it in the same edit. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
+        description: 'Create or update a memory entry in Markdown. Without replaceLines, append, or new_name: creates the entry when absent, otherwise replaces the whole content. On an existing memory entry, replaceLines replaces exactly the selected lines (it never inserts) and reports the new line count and shift; new_name renames it in the same edit. With append: true, appends content as new lines; if the existing text does not end with a newline, one newline is inserted before content. append: true cannot be combined with replaceLines or new_name. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
         parameters: {
           type: 'object',
           properties: {
             name: { type: 'string', description: MEMORY_ENTRY_NAME_DESCRIPTION },
-            content: { type: 'string', description: 'The full new Markdown content for the memory entry, or the replacement text for the lines in replaceLines. Empty without replaceLines clears the entry (even when new_name is set); empty with replaceLines deletes those lines.' },
-            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Requires an existing memory entry; read it first. A blank string is invalid.' },
-            new_name: { type: 'string', description: 'Rename the existing memory entry to this name (".md" is appended when missing). Requires an existing entry. Fails if another entry already uses the name. The name must not contain "/", "\\", or control characters and must not start with "." or be ".active".' },
+            content: { type: 'string', description: 'The full new Markdown content, the replacement for the lines in replaceLines, or the text to append when append is true. Empty without replaceLines or append clears the entry (even when new_name is set); empty with replaceLines deletes those lines; empty with append is rejected.' },
+            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Exactly these lines are replaced by content; lines not repeated in content are removed. Requires an existing memory entry; read it first. Cannot be combined with append: true. A blank string is invalid.' },
+            new_name: { type: 'string', description: 'Rename the existing memory entry to this name (".md" is appended when missing). Requires an existing entry. Fails if another entry already uses the name. Cannot be combined with append: true. The name must not contain "/", "\\", or control characters and must not start with "." or be ".active".' },
+            append: { type: 'boolean', description: 'Append content as new lines instead of replacing. If the existing text does not end with a newline, one newline is inserted before content. Cannot be combined with replaceLines or new_name. On a missing entry, append creates it. Empty content is rejected.' },
           },
           required: ['name', 'content'],
           additionalProperties: false,
@@ -249,20 +269,21 @@ export class MemoryTools {
               name: { type: 'string' },
               modified: { type: 'string' },
               linesReplaced: linesReplacedSchema,
+              appended: appendedSchema,
             },
             required: ['created', 'name', 'modified'],
             additionalProperties: false,
           },
           render: (_args, value) => text(
-            `memory entry ${value?.created === true ? 'created' : 'updated'}: ${value?.name ?? ''}${renderLinesReplaced(value?.linesReplaced, 'the memory entry')}`,
+            `memory entry ${value?.created === true ? 'created' : value?.appended !== undefined ? 'appended' : 'updated'}: ${value?.name ?? ''}${renderAppended(value?.appended, 'the memory entry')}${renderLinesReplaced(value?.linesReplaced, 'the memory entry')}`,
           ),
         },
         isConcurrencySafe: () => false,
         execute: async (args, exec) => {
-          validateArguments(args, ['name', 'content', 'replaceLines', 'new_name'])
+          validateArguments(args, ['name', 'content', 'replaceLines', 'new_name', 'append'])
           throwIfAborted(exec)
           const store = this.#storeFor(exec?.agent)
-          return store.writeEntry(args?.name, args?.content, args?.replaceLines, args?.new_name)
+          return store.writeEntry(args?.name, args?.content, args?.replaceLines, args?.new_name, args?.append)
         },
       },
       {
@@ -332,12 +353,13 @@ export class MemoryTools {
       },
       {
         name: 'active_memory_edit',
-        description: 'Create or update active memory. Without replaceLines: creates active memory when empty, otherwise replaces the whole text. On existing active memory, replaceLines replaces the selected lines and reports the new line count and shift. Active memory is included in runtime context at the start of each run; an edit during this run becomes visible in the next run. Keep it short: stable facts, preferences, and an index of memory entries. Do not add a top-level heading such as "# Active memory": the runtime-context <active_memory> block already labels it. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
+        description: 'Create or update active memory. Without replaceLines or append: creates active memory when empty, otherwise replaces the whole text. On existing active memory, replaceLines replaces exactly the selected lines (it never inserts) and reports the new line count and shift. With append: true, appends content as new lines; if the existing text does not end with a newline, one newline is inserted before content. append: true and replaceLines cannot be combined. Active memory is included in runtime context at the start of each run; an edit during this run becomes visible in the next run. Keep it short: stable facts, preferences, and an index of memory entries. Do not add a top-level heading such as "# Active memory": the runtime-context <active_memory> block already labels it. Use when the user shares durable preferences or project facts, and say what you saved. Ask the user before saving sensitive personal data and before overwriting existing content.',
         parameters: {
           type: 'object',
           properties: {
-            content: { type: 'string', description: 'The full new Markdown text, or the replacement text for the lines in replaceLines. Empty without replaceLines clears active memory; empty with replaceLines deletes those lines. Do not include a top-level heading such as "# Active memory".' },
-            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Requires an existing file; read it first with active_memory_read. A blank string is invalid.' },
+            content: { type: 'string', description: 'The full new Markdown text, the replacement for the lines in replaceLines, or the text to append when append is true. Empty without replaceLines or append clears active memory; empty with replaceLines deletes those lines; empty with append is rejected. Do not include a top-level heading such as "# Active memory".' },
+            replaceLines: { type: 'string', description: 'Replace only these 1-based lines: "N" or "N-M" (inclusive). Exactly these lines are replaced by content; lines not repeated in content are removed. Requires an existing file; read it first with active_memory_read. Cannot be combined with append: true. A blank string is invalid.' },
+            append: { type: 'boolean', description: 'Append content as new lines instead of replacing. If the existing text does not end with a newline, one newline is inserted before content. Cannot be combined with replaceLines. On missing active memory, append creates it. Empty content is rejected.' },
           },
           required: ['content'],
           additionalProperties: false,
@@ -349,20 +371,21 @@ export class MemoryTools {
               created: { type: 'boolean' },
               modified: { type: 'string' },
               linesReplaced: linesReplacedSchema,
+              appended: appendedSchema,
             },
             required: ['created', 'modified'],
             additionalProperties: false,
           },
           render: (_args, value) => text(
-            `active memory ${value?.created === true ? 'created' : 'updated'}${renderLinesReplaced(value?.linesReplaced, 'active memory')}`,
+            `active memory ${value?.created === true ? 'created' : value?.appended !== undefined ? 'appended' : 'updated'}${renderAppended(value?.appended, 'active memory')}${renderLinesReplaced(value?.linesReplaced, 'active memory')}`,
           ),
         },
         isConcurrencySafe: () => false,
         execute: async (args, exec) => {
-          validateArguments(args, ['content', 'replaceLines'])
+          validateArguments(args, ['content', 'replaceLines', 'append'])
           throwIfAborted(exec)
           const store = this.#storeFor(exec?.agent)
-          return store.editActiveMemory(args?.content, args?.replaceLines)
+          return store.editActiveMemory(args?.content, args?.replaceLines, args?.append)
         },
       },
     ]

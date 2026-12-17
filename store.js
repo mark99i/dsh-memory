@@ -105,6 +105,35 @@ export function applyReplaceLines(oldText, content, replaceLines) {
   }
 }
 
+/** Validate the optional append boolean. */
+export function normalizeAppend(append) {
+  if (append === undefined || append === null) return false
+  if (typeof append !== 'boolean') {
+    throw new MemoryError('"append" must be a boolean')
+  }
+  return append
+}
+
+/** Append content, inserting a newline first when the current text does not end with one. */
+export function appendText(oldText, content) {
+  if (typeof oldText !== 'string') throw new MemoryError('the current content must be a string')
+  const text = requireContent(content)
+  if (text === '') {
+    throw new MemoryError('"content" must not be empty when "append" is true')
+  }
+  const newlineInserted = oldText !== '' && !oldText.endsWith('\n')
+  const next = oldText + (newlineInserted ? '\n' : '') + text
+  return {
+    text: next,
+    linesReplaced: null,
+    appended: {
+      lines: splitLines(text).length,
+      newlineInserted,
+      totalLines: splitLines(next).length,
+    },
+  }
+}
+
 /** Read a 1-based line range with an explicit truncation flag. */
 export function readLineRange(text, offset = 1, limit = 2000) {
   const startOffset = positiveInteger(offset, 'offset', 1)
@@ -203,14 +232,24 @@ export class MemoryStore {
     }
   }
 
-  /** Create, update, or rename one memory entry; the operation is serialized and atomic. */
-  async writeEntry(name, content, replaceLines, newName) {
+  /** Create, update, append to, or rename one memory entry; the operation is serialized and atomic. */
+  async writeEntry(name, content, replaceLines, newName, append) {
     const fileName = normalizeEntryName(name, 'name')
     const targetFileName = newName === undefined || newName === null
       ? undefined
       : normalizeEntryName(newName, 'new_name')
     const text = requireContent(content)
     const rangeRaw = normalizeReplaceLines(replaceLines)
+    const shouldAppend = normalizeAppend(append)
+    if (shouldAppend && targetFileName !== undefined) {
+      throw new MemoryError('"append" and "new_name" cannot be combined; append and rename in separate calls')
+    }
+    if (shouldAppend && rangeRaw !== undefined) {
+      throw new MemoryError('"append" and "replaceLines" cannot be combined; choose one mode')
+    }
+    if (shouldAppend && text === '') {
+      throw new MemoryError('"content" must not be empty when "append" is true')
+    }
     return this.#mutex.runExclusive(() => {
       const file = this.#resolveEntry(fileName, 'name')
       const { exists } = this.#inspect(file, fileName)
@@ -226,9 +265,11 @@ export class MemoryStore {
         this.#atomicWrite(file, text, fileName)
         return { created: true, name: fileName, modified: this.#modifiedOf(file, fileName) }
       }
-      const next = rangeRaw === undefined
-        ? { text, linesReplaced: null }
-        : applyReplaceLines(this.#readText(file, fileName), text, rangeRaw)
+      const next = shouldAppend
+        ? appendText(this.#readText(file, fileName), text)
+        : rangeRaw === undefined
+          ? { text, linesReplaced: null }
+          : applyReplaceLines(this.#readText(file, fileName), text, rangeRaw)
       let target = file
       let targetName = fileName
       if (targetFileName !== undefined) {
@@ -256,6 +297,7 @@ export class MemoryStore {
         name: targetName,
         modified: this.#modifiedOf(target, targetName),
         ...(next.linesReplaced === null ? {} : { linesReplaced: next.linesReplaced }),
+        ...(next.appended === undefined ? {} : { appended: next.appended }),
       }
     })
   }
@@ -297,9 +339,16 @@ export class MemoryStore {
   }
 
   /** Create or update active memory; `replaceLines` requires an existing file. */
-  async editActiveMemory(content, replaceLines) {
+  async editActiveMemory(content, replaceLines, append) {
     const text = requireContent(content)
     const rangeRaw = normalizeReplaceLines(replaceLines)
+    const shouldAppend = normalizeAppend(append)
+    if (shouldAppend && rangeRaw !== undefined) {
+      throw new MemoryError('"append" and "replaceLines" cannot be combined; choose one mode')
+    }
+    if (shouldAppend && text === '') {
+      throw new MemoryError('"content" must not be empty when "append" is true')
+    }
     return this.#mutex.runExclusive(() => {
       const { exists } = this.#inspect(this.#activeFile, ACTIVE_MEMORY_FILE)
       if (!exists) {
@@ -308,6 +357,15 @@ export class MemoryStore {
         }
         this.#atomicWrite(this.#activeFile, text, ACTIVE_MEMORY_FILE)
         return { created: true, modified: this.#modifiedOf(this.#activeFile, ACTIVE_MEMORY_FILE) }
+      }
+      if (shouldAppend) {
+        const next = appendText(this.#readText(this.#activeFile, ACTIVE_MEMORY_FILE), text)
+        this.#atomicWrite(this.#activeFile, next.text, ACTIVE_MEMORY_FILE)
+        return {
+          created: false,
+          modified: this.#modifiedOf(this.#activeFile, ACTIVE_MEMORY_FILE),
+          appended: next.appended,
+        }
       }
       const next = rangeRaw === undefined
         ? { text, linesReplaced: null }

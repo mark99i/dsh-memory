@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "description": "Long-term and active memory for DeepSeek Harness: active memory delivered as runtime context, Markdown memory entries in .memory/, and six memory tools without version conflicts. Memory concept based on the Agora client: https://github.com/newo-ether/Agora.",
   "license": "MIT",

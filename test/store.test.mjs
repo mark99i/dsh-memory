@@ -6,6 +6,7 @@ import {
   ACTIVE_MEMORY_FILE,
   MemoryError,
   MemoryStore,
+  appendText,
   applyReplaceLines,
   normalizeEntryName,
   parseReplaceLines,
@@ -97,6 +98,30 @@ test('applyReplaceLines replaces a range and reports the shift', () => {
   assert.deepEqual(applyReplaceLines('a\nb\nc', '', null), { text: '', linesReplaced: null })
 })
 
+test('appendText inserts a newline only when the existing text lacks one', () => {
+  assert.deepEqual(appendText('one', 'two'), {
+    text: 'one\ntwo',
+    linesReplaced: null,
+    appended: { lines: 1, newlineInserted: true, totalLines: 2 },
+  })
+  assert.deepEqual(appendText('one\n', 'two'), {
+    text: 'one\ntwo',
+    linesReplaced: null,
+    appended: { lines: 1, newlineInserted: false, totalLines: 2 },
+  })
+  assert.deepEqual(appendText('', 'two'), {
+    text: 'two',
+    linesReplaced: null,
+    appended: { lines: 1, newlineInserted: false, totalLines: 1 },
+  })
+  assert.deepEqual(appendText('one', 'two\nthree'), {
+    text: 'one\ntwo\nthree',
+    linesReplaced: null,
+    appended: { lines: 2, newlineInserted: true, totalLines: 3 },
+  })
+  assert.throws(() => appendText('one', ''), /must not be empty/)
+})
+
 test('readLineRange clamps the offset and marks truncated ranges', () => {
   assert.deepEqual(readLineRange('a\nb\nc\nd\ne', 2, 2), {
     offset: 2,
@@ -179,6 +204,37 @@ test('active memory replaceLines requires an existing file and valid range', asy
   assert.equal(store.readActiveMemoryText(), 'one')
 })
 
+test('active memory append adds a newline when needed and creates when absent', async () => {
+  const created = await store.editActiveMemory('one', undefined, true)
+  assert.equal(created.created, true)
+  assert.equal('appended' in created, false)
+  assert.equal(store.readActiveMemoryText(), 'one')
+
+  const appended = await store.editActiveMemory('two', undefined, true)
+  assert.equal(appended.created, false)
+  assert.deepEqual(appended.appended, { lines: 1, newlineInserted: true, totalLines: 2 })
+  assert.equal(store.readActiveMemoryText(), 'one\ntwo')
+
+  const noNewline = await store.editActiveMemory('three\nfour', undefined, true)
+  assert.deepEqual(noNewline.appended, { lines: 2, newlineInserted: true, totalLines: 4 })
+  assert.equal(store.readActiveMemoryText(), 'one\ntwo\nthree\nfour')
+
+  await store.editActiveMemory('one\n')
+  const afterTrailingNewline = await store.editActiveMemory('two', undefined, true)
+  assert.deepEqual(afterTrailingNewline.appended, { lines: 1, newlineInserted: false, totalLines: 2 })
+  assert.equal(store.readActiveMemoryText(), 'one\ntwo')
+
+  await store.editActiveMemory('')
+  const fromEmpty = await store.editActiveMemory('fresh', undefined, true)
+  assert.deepEqual(fromEmpty.appended, { lines: 1, newlineInserted: false, totalLines: 1 })
+  assert.equal(store.readActiveMemoryText(), 'fresh')
+
+  await assert.rejects(store.editActiveMemory('x', '1', true), /cannot be combined/)
+  await assert.rejects(store.editActiveMemory('', undefined, true), /must not be empty/)
+  await assert.rejects(store.editActiveMemory('x', undefined, 'yes'), /"append" must be a boolean/)
+  assert.equal(store.readActiveMemoryText(), 'fresh')
+})
+
 test('memory entries support create, full update, line replacement, rename, and delete', async () => {
   const created = await store.writeEntry('facts', 'one\ntwo')
   assert.equal(created.created, true)
@@ -217,6 +273,31 @@ test('memory entries support create, full update, line replacement, rename, and 
   const deleted = await store.deleteEntry('renamed')
   assert.deepEqual(deleted, { deleted: 'renamed.md' })
   assert.equal(existsSync(memoryFile('renamed.md')), false)
+})
+
+test('memory entry append adds a newline when needed and can create when absent', async () => {
+  const created = await store.writeEntry('facts', 'one', undefined, undefined, true)
+  assert.equal(created.created, true)
+  assert.equal('appended' in created, false)
+  assert.equal(readFileSync(memoryFile('facts.md'), 'utf8'), 'one')
+
+  const appended = await store.writeEntry('facts', 'two', undefined, undefined, true)
+  assert.equal(appended.created, false)
+  assert.equal(appended.name, 'facts.md')
+  assert.equal('linesReplaced' in appended, false)
+  assert.deepEqual(appended.appended, { lines: 1, newlineInserted: true, totalLines: 2 })
+  assert.equal(readFileSync(memoryFile('facts.md'), 'utf8'), 'one\ntwo')
+
+  await store.writeEntry('trail', 'x\n')
+  const trailAppend = await store.writeEntry('trail', 'y', undefined, undefined, true)
+  assert.deepEqual(trailAppend.appended, { lines: 1, newlineInserted: false, totalLines: 2 })
+  assert.equal(readFileSync(memoryFile('trail.md'), 'utf8'), 'x\ny')
+
+  await assert.rejects(store.writeEntry('facts', 'x', '1', undefined, true), /cannot be combined/)
+  await assert.rejects(store.writeEntry('facts', 'x', undefined, 'renamed', true), /cannot be combined/)
+  await assert.rejects(store.writeEntry('facts', '', undefined, undefined, true), /must not be empty/)
+  await assert.rejects(store.writeEntry('facts', 'x', undefined, undefined, 'yes'), /"append" must be a boolean/)
+  assert.equal(readFileSync(memoryFile('facts.md'), 'utf8'), 'one\ntwo')
 })
 
 test('memory entries reject missing targets, rename conflicts, and bad ranges', async () => {

@@ -78,18 +78,21 @@ DSH сохраняет runtime-context-снапшот при сжатии ист
 |---|---|---|
 | `memory_list` | нет | JSON `{"type":"memory_list","files":[{"name":"facts.md","modified":"..."}]}`; живой список без содержимого |
 | `memory_read` | `name`; опционально `offset` (по умолчанию 1), `limit` (по умолчанию 2000) | `{name, modified, offset, totalLines, truncated, lines}`; номерные строки; отсутствующая запись — ошибка |
-| `memory_edit` | `name`, `content`; опционально `replaceLines`, `new_name` | `{created, name, modified, linesReplaced?}`; создание или обновление; переименование в том же вызове |
+| `memory_edit` | `name`, `content`; опционально `replaceLines`, `new_name`, `append` | `{created, name, modified, linesReplaced?, appended?}`; создание, обновление или добавление; переименование в том же вызове (кроме append) |
 | `memory_delete` | `name` | `{deleted: name}`; отсутствующая запись — ошибка |
 | `active_memory_read` | опционально `offset`, `limit` | `{exists, modified?, offset, totalLines, truncated, lines}`; отсутствие файла не ошибка |
-| `active_memory_edit` | `content`; опционально `replaceLines` | `{created, modified, linesReplaced?}` |
+| `active_memory_edit` | `content`; опционально `replaceLines`, `append` | `{created, modified, linesReplaced?, appended?}` |
 
-`memory_edit` без `replaceLines` и `new_name` создаёт запись памяти, если файла
-нет, и перезаписывает её, если файл есть. `replaceLines` и `new_name` допустимы
-только для существующей записи памяти. Переименование в имя, уже занятое другой
-записью памяти, отклоняется. `content` обязателен в каждом вызове `memory_edit`
-и `active_memory_edit` и может быть пустым: без `replaceLines` пустой `content`
-очищает запись памяти (даже если `new_name` переименовывает её) или активную
-память; с `replaceLines` удаляет выбранные строки.
+`memory_edit` без `replaceLines`, `append` и `new_name` создаёт запись памяти,
+если файла нет, и перезаписывает её, если файл есть. `replaceLines` и
+`new_name` допустимы только для существующей записи памяти; `append: true`
+создаёт запись при отсутствии. `append: true` нельзя комбинировать с
+`replaceLines` или `new_name` (для `active_memory_edit` — только с
+`replaceLines`). Переименование в имя, уже занятое другой записью памяти,
+отклоняется. `content` обязателен и может быть пустым, кроме `append: true`, где
+пустой content отклоняется: без `replaceLines` пустой `content` очищает запись
+памяти (даже если `new_name` переименовывает её) или активную память; с
+`replaceLines` удаляет выбранные строки.
 
 Активную память пишите короткими фактами или списком без верхнего заголовка
 `# Active memory`: блок runtime-context `<active_memory>` уже служит заголовком.
@@ -113,7 +116,30 @@ DSH сохраняет runtime-context-снапшот при сжатии ист
 Пустой `content` при `replaceLines` удаляет выбранные строки. Некорректный
 формат, `N < 1`, `M < N` или `M > totalLines` — ошибка с текущим числом строк;
 `replaceLines` для отсутствующей записи памяти или отсутствующей активной
-памяти — ошибка, файлы не меняются.
+памяти — ошибка, файлы не меняются. `replaceLines` никогда не вставляет строки;
+чтобы добавить строки, не заменяя существующие, используйте `append`.
+
+## Добавление в конец (append)
+
+`append: true` добавляет `content` после существующего текста, не заменяя его:
+
+- если существующий текст непустой и не заканчивается на `\n`, перед `content`
+  вставляется один `\n`;
+- если существующий текст заканчивается на `\n`, `content` добавляется напрямую;
+- если существующий текст пуст или цели нет, `content` пишется как есть;
+  отсутствующая цель создаётся (`created: true`);
+- завершающий перенос после `content` не добавляется;
+- пустой `content` отклоняется; `append: true` нельзя комбинировать с
+  `replaceLines` или `new_name` (`memory_edit`) либо с `replaceLines`
+  (`active_memory_edit`).
+
+Для существующей цели результат содержит
+`appended: {lines, newlineInserted, totalLines}`, а текст результата называет
+режим, например:
+`memory entry appended: facts.md (1 line appended, newline inserted before content; the memory entry now has 2 lines)`
+или `active memory appended (1 line appended, newline inserted before content; active memory now has 2 lines)`.
+Добавление `"three"` к `"one\ntwo"` даёт `"one\ntwo\nthree"` и
+`{lines: 1, newlineInserted: true, totalLines: 3}`.
 
 ## Запись и конкурентность
 
@@ -179,11 +205,11 @@ node --test test/*.test.mjs
 ```
 
 Тесты покрывают семантику store (активная память, записи памяти, диапазоны строк,
-переименования, атомарные записи, сериализацию), заморозку runtime-context,
-выполнение и рендер инструментов, валидацию аргументов, откат регистрации
-инструментов, изоляцию workspace, жизненный цикл плагина и отсутствие сторонних
-импортов. Используется фейковый Cordis-контекст; включение плагина в живом
-профиле DSH — отдельный шаг.
+append и обработку переносов, переименования, атомарные записи, сериализацию),
+заморозку runtime-context, выполнение и рендер инструментов, валидацию
+аргументов, откат регистрации инструментов, изоляцию workspace, жизненный цикл
+плагина и отсутствие сторонних импортов. Используется фейковый Cordis-контекст;
+включение плагина в живом профиле DSH — отдельный шаг.
 
 ## Файлы
 

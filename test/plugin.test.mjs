@@ -302,6 +302,68 @@ test('the six tools act on the session workspace and render model-facing text', 
   }
 })
 
+test('append mode appends new lines and renders append results', async () => {
+  const workspace = makeTempDir('dsh-memory-plugin-')
+  try {
+    const { ctx, world, dispose } = makeCtx(workspace)
+    apply(ctx)
+    const session = { id: 's1' }
+    const exec = { agent: { session }, signal: new AbortController().signal }
+    const tool = (name) => world.tools.get(name)
+
+    assert.equal(tool('memory_edit').parameters.properties.append.type, 'boolean')
+    assert.equal(tool('active_memory_edit').parameters.properties.append.type, 'boolean')
+    assert.match(tool('memory_edit').description, /append: true/)
+    assert.match(tool('active_memory_edit').description, /append: true/)
+
+    const activeCreated = await tool('active_memory_edit').execute({ content: 'one', append: true }, exec)
+    assert.equal(activeCreated.created, true)
+    assert.equal(tool('active_memory_edit').output.render({}, activeCreated)[0].text, 'active memory created')
+
+    const activeAppended = await tool('active_memory_edit').execute({ content: 'two', append: true }, exec)
+    assert.equal(activeAppended.created, false)
+    assert.deepEqual(activeAppended.appended, { lines: 1, newlineInserted: true, totalLines: 2 })
+    assert.equal(
+      tool('active_memory_edit').output.render({}, activeAppended)[0].text,
+      'active memory appended (1 line appended, newline inserted before content; active memory now has 2 lines)',
+    )
+    const activeRead = await tool('active_memory_read').execute({}, exec)
+    assert.equal(activeRead.lines.map((line) => line.text).join('\n'), 'one\ntwo')
+
+    const entryCreated = await tool('memory_edit').execute({ name: 'facts', content: 'alpha', append: true }, exec)
+    assert.equal(entryCreated.created, true)
+    assert.equal(tool('memory_edit').output.render({}, entryCreated)[0].text, 'memory entry created: facts.md')
+
+    const entryAppended = await tool('memory_edit').execute({ name: 'facts', content: 'beta', append: true }, exec)
+    assert.equal(entryAppended.created, false)
+    assert.equal(entryAppended.name, 'facts.md')
+    assert.deepEqual(entryAppended.appended, { lines: 1, newlineInserted: true, totalLines: 2 })
+    assert.equal(
+      tool('memory_edit').output.render({}, entryAppended)[0].text,
+      'memory entry appended: facts.md (1 line appended, newline inserted before content; the memory entry now has 2 lines)',
+    )
+    const entryRead = await tool('memory_read').execute({ name: 'facts' }, exec)
+    assert.equal(entryRead.lines.map((line) => line.text).join('\n'), 'alpha\nbeta')
+
+    await assert.rejects(
+      tool('memory_edit').execute({ name: 'facts', content: 'x', replaceLines: '1', append: true }, exec),
+      /cannot be combined/,
+    )
+    await assert.rejects(
+      tool('memory_edit').execute({ name: 'facts', content: 'x', new_name: 'other', append: true }, exec),
+      /cannot be combined/,
+    )
+    await assert.rejects(tool('active_memory_edit').execute({ content: '', append: true }, exec), /must not be empty/)
+    await assert.rejects(
+      tool('memory_edit').execute({ name: 'facts', content: 'x', append: 'yes' }, exec),
+      /"append" must be a boolean/,
+    )
+    dispose()
+  } finally {
+    removeTempDir(workspace)
+  }
+})
+
 test('workspace memory is shared by sessions in one workspace and isolated across workspaces', async () => {
   const first = makeTempDir('dsh-memory-plugin-')
   const second = makeTempDir('dsh-memory-plugin-')
