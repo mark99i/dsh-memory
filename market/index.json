@@ -1,0 +1,61 @@
+{
+  "format": 1,
+  "title": {
+    "en": "mark99i plugins",
+    "ru": "Плагины mark99i"
+  },
+  "description": {
+    "en": "Community plugins for DeepSeek Harness by mark99i.",
+    "ru": "Плагины сообщества для DeepSeek Harness от mark99i."
+  },
+  "metadata": {
+    "categories": {},
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-memory",
+      "title": {
+        "en": "Long-term and active memory",
+        "ru": "Долговременная и активная память"
+      },
+      "description": {
+        "en": "Adds active memory delivered as runtime context and six tools for workspace memory entries in .memory/: memory_list, memory_read, memory_edit, memory_delete, active_memory_read, and active_memory_edit. A memory entry's name is its Markdown file name; there are no metadata or index files. Active memory and the memory index are read once at the start of each run and frozen for that run; edits apply from the next run, while active_memory_read and memory_list show live state. Writes are atomic, serialized, and last-write-wins (no etag or version checks); replaceLines reports the line shift and the new total. Memory is shared by every session in the workspace and is plain text on disk. Prompt injection and sensitive data are the user's and model's responsibility; the tool descriptions ask before saving sensitive personal data or deleting/overwriting content. The memory concept is based on the Agora client: https://github.com/newo-ether/Agora. The plugin has no UI or configuration.",
+        "ru": "Добавляет активную память, передаваемую как runtime-context, и шесть инструментов для записей памяти в .memory/ workspace: memory_list, memory_read, memory_edit, memory_delete, active_memory_read и active_memory_edit. Имя записи памяти — имя её Markdown-файла; файлов метаданных и индекса нет. Активная память и индекс памяти читаются один раз в начале каждого Запуска и фиксируются до его конца; правки видны со следующего Запуска, а active_memory_read и memory_list показывают живое состояние. Запись атомарна, сериализована, действует правило «последняя запись выигрывает» (без etag и проверки версий); replaceLines сообщает сдвиг строк и новое число строк. Память общая для всех сессий workspace и хранится открытым текстом. Prompt injection и чувствительные данные остаются ответственностью пользователя и модели; описания инструментов просят спрашивать перед сохранением чувствительных личных данных и перед удалением или перезаписью. Концепция памяти взята из клиента Agora: https://github.com/newo-ether/Agora. У плагина нет UI и настроек."
+      },
+      "icon": "https://raw.githubusercontent.com/mark99i/dsh-memory/main/icon.svg",
+      "author": "Mark Smirnow",
+      "homepage": "https://github.com/mark99i/dsh-memory",
+      "repository": {
+        "url": "https://github.com/mark99i/dsh-memory"
+      },
+      "metadata": {
+        "keywords": [
+          "dsh",
+          "deepseek-harness",
+          "memory",
+          "active-memory",
+          "long-term-memory",
+          "plugin"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1797467659,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/mark99i/dsh-memory",
+            "commit": "b287a50212c3919da4b9471a351779264cdf8406"
+          },
+          "engines": {
+            "dsh": "*"
+          }
+        }
+      ]
+    }
+  ]
+}
