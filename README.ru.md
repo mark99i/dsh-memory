@@ -175,7 +175,7 @@ plugin-market) добавьте источник индекса
 
 ```bash
 for file in index.js store.js context.js tools.js; do node --check "$file"; done
-node --test test/
+node --test test/*.test.mjs
 ```
 
 Тесты покрывают семантику store (активная память, записи памяти, диапазоны строк,

@@ -172,7 +172,7 @@ required.
 
 ```bash
 for file in index.js store.js context.js tools.js; do node --check "$file"; done
-node --test test/
+node --test test/*.test.mjs
 ```
 
 The suite covers store semantics (active memory, memory entries, line ranges,
