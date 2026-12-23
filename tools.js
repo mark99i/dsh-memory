@@ -2,6 +2,7 @@ import { MemoryError } from './store.js'
 
 export const MEMORY_TOOL_NAMES = Object.freeze([
   'memory_list',
+  'memory_search',
   'memory_read',
   'memory_edit',
   'memory_delete',
@@ -45,6 +46,27 @@ const appendedSchema = {
     totalLines: { type: 'integer' },
   },
   required: ['lines', 'newlineInserted', 'totalLines'],
+  additionalProperties: false,
+}
+
+const searchLineSchema = {
+  type: 'object',
+  properties: {
+    line: { type: 'integer' },
+    text: { type: 'string' },
+  },
+  required: ['line', 'text'],
+  additionalProperties: false,
+}
+
+const searchEntrySchema = {
+  type: 'object',
+  properties: {
+    name: { type: 'string' },
+    modified: { type: 'string' },
+    matches: { type: 'array', items: searchLineSchema },
+  },
+  required: ['name', 'modified', 'matches'],
   additionalProperties: false,
 }
 
@@ -120,6 +142,26 @@ function renderAppended(appended, subject) {
   return ` (${parts.join(', ')}; ${subject} now has ${pluralLines(appended.totalLines)})`
 }
 
+/** Render a memory search result with matching lines grouped by entry. */
+function renderSearch(value) {
+  const query = typeof value?.query === 'string' ? value.query : ''
+  const entries = Array.isArray(value?.entries) ? value.entries : []
+  const total = Number(value?.totalMatches ?? 0)
+  if (total === 0) return `memory search ${JSON.stringify(query)}: no matches in memory entries`
+  const shown = entries.reduce(
+    (count, entry) => count + (Array.isArray(entry.matches) ? entry.matches.length : 0),
+    0,
+  )
+  const header = `memory search ${JSON.stringify(query)}: ${total} matching line${total === 1 ? '' : 's'}${value?.truncated === true ? ` (showing first ${shown})` : ''}`
+  const blocks = entries.map((entry) => {
+    const matches = Array.isArray(entry.matches) ? entry.matches : []
+    const lines = matches.map((match) => `${match.line}: ${match.text}`).join('\n')
+    return `${entry.name} (modified ${entry.modified}):\n${lines}`
+  })
+  const tail = value?.truncated === true ? '\n(truncated; increase limit or narrow the query to see more)' : ''
+  return `${header}\n\n${blocks.join('\n\n')}${tail}`
+}
+
 /** Render a memory entry read result with numbered lines and a truncation hint. */
 function renderEntryRead(value) {
   const rows = Array.isArray(value?.lines) ? value.lines : []
@@ -162,7 +204,7 @@ export class MemoryTools {
     return this.#definitions
   }
 
-  /** Register all six tools and return one disposer that removes them. */
+  /** Register all seven tools and return one disposer that removes them. */
   register(toolsService) {
     const disposers = []
     try {
@@ -178,7 +220,7 @@ export class MemoryTools {
     }
   }
 
-  /** Build the six tool definitions bound to this instance's store resolver. */
+  /** Build the seven tool definitions bound to this instance's store resolver. */
   #createDefinitions() {
     return [
       {
@@ -207,6 +249,42 @@ export class MemoryTools {
           throwIfAborted(exec)
           const store = this.#storeFor(exec?.agent)
           return { type: 'memory_list', files: store.listEntries() }
+        },
+      },
+      {
+        name: 'memory_search',
+        description: 'Search memory entry contents for a literal, case-insensitive substring and return matching lines with entry names and line numbers. Active memory is not searched. The query is trimmed and must be non-empty; results are grouped by entry. limit caps returned matching lines (default 20); truncated is true when more matches exist.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Literal case-insensitive text to find in memory entries; leading and trailing whitespace is trimmed; must be non-empty.' },
+            limit: { type: 'integer', description: 'Maximum number of matching lines to return. Defaults to 20.' },
+          },
+          required: ['query'],
+          additionalProperties: false,
+        },
+        output: {
+          schema: {
+            type: 'object',
+            properties: {
+              type: { type: 'string' },
+              query: { type: 'string' },
+              limit: { type: 'integer' },
+              totalMatches: { type: 'integer' },
+              truncated: { type: 'boolean' },
+              entries: { type: 'array', items: searchEntrySchema },
+            },
+            required: ['type', 'query', 'limit', 'totalMatches', 'truncated', 'entries'],
+            additionalProperties: false,
+          },
+          render: (_args, value) => text(renderSearch(value)),
+        },
+        isConcurrencySafe: () => true,
+        execute: async (args, exec) => {
+          validateArguments(args, ['query', 'limit'])
+          throwIfAborted(exec)
+          const store = this.#storeFor(exec?.agent)
+          return { type: 'memory_search', ...store.searchEntries(args?.query, args?.limit) }
         },
       },
       {

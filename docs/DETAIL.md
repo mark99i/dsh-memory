@@ -11,7 +11,7 @@ independent implementation of the same concept and does not include Agora code.
 
 - **`index.js`** — plugin entry. Resolves the workspace per session through
   `ctx.workingDirectory`, caches one `MemoryStore` per workspace, registers the
-  two runtime-context contributions and the six tools. Everything is registered
+  two runtime-context contributions and the seven tools. Everything is registered
   through `ctx.effect`, so unloading the row removes all contributions.
 - **`store.js`** — `MemoryStore`, the only owner of `.memory/`. It normalizes
   memory entry names, resolves paths inside the directory, filters and sorts
@@ -22,7 +22,7 @@ independent implementation of the same concept and does not include Agora code.
 - **`context.js`** — `MemoryContext` and runtime-context block rendering. It
   captures `.active.md` and sorted memory entry names once per run and caches
   the snapshot by session and open turn.
-- **`tools.js`** — `MemoryTools`, the six tool definitions, and the model
+- **`tools.js`** — `MemoryTools`, the seven tool definitions, and the model
   guidance carried by tool and parameter descriptions. Tool bodies validate and
   act only through `MemoryStore`; they never touch files directly.
 
@@ -63,6 +63,7 @@ descriptions, next to the actions it governs.
 | Tool | Canonical value | Text shown to the model |
 |---|---|---|
 | `memory_list` | `{type, files:[{name, modified}]}` | compact JSON of the value |
+| `memory_search` | `{type, query, limit, totalMatches, truncated, entries:[{name, modified, matches:[{line, text}]}]}` | `memory search "<query>": <n> matching lines`, then matching entries with `N: text` lines, or `no matches in memory entries` |
 | `memory_read` | `{name, modified, offset, totalLines, truncated, lines}` | `memory entry <name>, modified <iso>, lines <a>-<b> of <n>` plus `N: text` lines and a truncation hint |
 | `memory_edit` | `{created, name, modified, linesReplaced?, appended?}` | `memory entry created|updated|appended: <name>` plus `withLines`/shift or `appended` details and the new total |
 | `memory_delete` | `{deleted}` | `memory entry deleted: <name>` |
@@ -107,6 +108,22 @@ the appended content under the existing `splitLines` rule (`""` is zero lines),
 the appended line count, the newline-insertion fact when present, and the new
 total.
 
+## Search semantics
+
+`memory_search` scans the lines of every regular visible memory entry for a
+literal, case-insensitive substring; the query is trimmed and must be non-empty.
+Active memory is not searched, and matching is not a regular expression.
+Entries are visited in name order and lines in file order. `limit` caps the
+returned matching lines (default 20); `totalMatches` counts every matching line
+and `truncated = totalMatches > limit`. `entries` contains only entries with at
+least one returned match; each carries `modified` and `{line, text}` matches.
+Matching line text is returned untruncated.
+
+The rendered header reports the query and total matching lines, adds
+`(showing first <n>)` when truncated, and groups lines under
+`<name> (modified <iso>):`. A truncated result ends with a hint to increase
+`limit` or narrow the query.
+
 ## Concurrency and atomic writes
 
 Every mutation acquires the store mutex, so two tool calls in one workspace
@@ -122,9 +139,10 @@ best-effort basis and the operation reports the error.
 
 ## Verification
 
-`node --test test/*.test.mjs` runs 41 tests against a temporary workspace: name
+`node --test test/*.test.mjs` runs 43 tests against a temporary workspace: name
 and range validation, active-memory and memory entry CRUD, append/newline
-semantics, rename conflicts, listing filters and sorting, truncation,
+semantics, literal search and limits, rename conflicts, listing filters and
+sorting, truncation,
 atomic-write failure behavior, serialized concurrent writes, symlinked-memory
 and non-file-entry rejection, runtime-context freezing, tool
 execution/rendering, argument validation, registration rollback, workspace

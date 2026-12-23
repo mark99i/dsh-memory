@@ -63,6 +63,14 @@ export function normalizeReplaceLines(replaceLines) {
   return replaceLines.trim()
 }
 
+/** Validate and trim a non-empty literal search query. */
+export function normalizeSearchQuery(query) {
+  if (typeof query !== 'string' || query.trim() === '') {
+    throw new MemoryError('"query" must be a non-empty string')
+  }
+  return query.trim()
+}
+
 /** Parse and validate `N` or `N-M` against the current line count. */
 export function parseReplaceLines(replaceLines, totalLines) {
   const raw = normalizeReplaceLines(replaceLines)
@@ -213,6 +221,28 @@ export class MemoryStore {
   /** List canonical memory entry file names sorted by name. */
   listEntryNames() {
     return this.#entryFiles().map(({ name }) => name)
+  }
+
+  /** Find literal, case-insensitive matches in memory entry lines, grouped by entry. */
+  searchEntries(query, limit) {
+    const needle = normalizeSearchQuery(query)
+    const max = positiveInteger(limit, 'limit', 20)
+    const lower = needle.toLowerCase()
+    let totalMatches = 0
+    const entries = []
+    for (const { name, file } of this.#entryFiles()) {
+      const matches = []
+      const lines = splitLines(this.#readText(file, name))
+      for (let index = 0; index < lines.length; index += 1) {
+        if (!lines[index].toLowerCase().includes(lower)) continue
+        totalMatches += 1
+        if (totalMatches <= max) matches.push({ line: index + 1, text: lines[index] })
+      }
+      if (matches.length > 0) {
+        entries.push({ name, modified: this.#modifiedOf(file, name), matches })
+      }
+    }
+    return { query: needle, limit: max, totalMatches, truncated: totalMatches > max, entries }
   }
 
   /** Read one memory entry; a missing entry is an error. */

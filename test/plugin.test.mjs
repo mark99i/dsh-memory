@@ -204,7 +204,7 @@ test('the runtime contexts follow the turn and are frozen within it', () => {
   }
 })
 
-test('the six tools act on the session workspace and render model-facing text', async () => {
+test('the memory tools act on the session workspace and render model-facing text', async () => {
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
@@ -364,6 +364,71 @@ test('append mode appends new lines and renders append results', async () => {
   }
 })
 
+test('memory search groups matches, respects limit, and renders results', async () => {
+  const workspace = makeTempDir('dsh-memory-plugin-')
+  try {
+    const { ctx, world, dispose } = makeCtx(workspace)
+    apply(ctx)
+    const session = { id: 's1' }
+    const exec = { agent: { session }, signal: new AbortController().signal }
+    const tool = (name) => world.tools.get(name)
+
+    await tool('active_memory_edit').execute({ content: 'needle active' }, exec)
+    await tool('memory_edit').execute({ name: 'facts', content: 'One\nTwo needle\nthree' }, exec)
+    await tool('memory_edit').execute({ name: 'other', content: 'needle again\nNEEDLE' }, exec)
+
+    assert.equal(tool('memory_search').isConcurrencySafe(), true)
+    assert.equal(tool('memory_search').parameters.properties.query.type, 'string')
+
+    const all = await tool('memory_search').execute({ query: '  NeEdLe  ' }, exec)
+    assert.equal(all.type, 'memory_search')
+    assert.equal(all.query, 'NeEdLe')
+    assert.equal(all.limit, 20)
+    assert.equal(all.totalMatches, 3)
+    assert.equal(all.truncated, false)
+    assert.deepEqual(all.entries, [
+      { name: 'facts.md', modified: all.entries[0].modified, matches: [{ line: 2, text: 'Two needle' }] },
+      {
+        name: 'other.md',
+        modified: all.entries[1].modified,
+        matches: [{ line: 1, text: 'needle again' }, { line: 2, text: 'NEEDLE' }],
+      },
+    ])
+    assert.equal(
+      tool('memory_search').output.render({}, all)[0].text,
+      `memory search "NeEdLe": 3 matching lines\n\nfacts.md (modified ${all.entries[0].modified}):\n2: Two needle\n\nother.md (modified ${all.entries[1].modified}):\n1: needle again\n2: NEEDLE`,
+    )
+
+    const limited = await tool('memory_search').execute({ query: 'needle', limit: 1 }, exec)
+    assert.equal(limited.totalMatches, 3)
+    assert.equal(limited.truncated, true)
+    assert.equal(limited.limit, 1)
+    assert.deepEqual(limited.entries, [
+      { name: 'facts.md', modified: limited.entries[0].modified, matches: [{ line: 2, text: 'Two needle' }] },
+    ])
+    assert.equal(
+      tool('memory_search').output.render({}, limited)[0].text,
+      `memory search "needle": 3 matching lines (showing first 1)\n\nfacts.md (modified ${limited.entries[0].modified}):\n2: Two needle\n(truncated; increase limit or narrow the query to see more)`,
+    )
+
+    const none = await tool('memory_search').execute({ query: 'absent' }, exec)
+    assert.equal(none.totalMatches, 0)
+    assert.equal(none.truncated, false)
+    assert.deepEqual(none.entries, [])
+    assert.equal(
+      tool('memory_search').output.render({}, none)[0].text,
+      'memory search "absent": no matches in memory entries',
+    )
+
+    await assert.rejects(tool('memory_search').execute({ query: '' }, exec), /non-empty string/)
+    await assert.rejects(tool('memory_search').execute({ query: 'x', limit: 0 }, exec), /positive integer/)
+    await assert.rejects(tool('memory_search').execute({ query: 'x', extra: true }, exec), /unknown argument "extra"/)
+    dispose()
+  } finally {
+    removeTempDir(workspace)
+  }
+})
+
 test('workspace memory is shared by sessions in one workspace and isolated across workspaces', async () => {
   const first = makeTempDir('dsh-memory-plugin-')
   const second = makeTempDir('dsh-memory-plugin-')
@@ -404,7 +469,7 @@ test('apply can be mounted again after dispose without duplicate registrations',
     apply(ctx)
     dispose()
     apply(ctx)
-    assert.equal(world.tools.size, 6)
+    assert.equal(world.tools.size, 7)
     assert.equal(world.contexts.size, 2)
     assert.equal(world.sections.size, 0)
     dispose()

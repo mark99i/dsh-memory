@@ -300,6 +300,67 @@ test('memory entry append adds a newline when needed and can create when absent'
   assert.equal(readFileSync(memoryFile('facts.md'), 'utf8'), 'one\ntwo')
 })
 
+test('memory search finds literal case-insensitive lines and respects limit', async () => {
+  await store.writeEntry('facts', 'One\nTwo needle\nthree')
+  await store.writeEntry('other', 'needle again\nNEEDLE')
+  await store.writeEntry('literal', 'a.b axb [x]')
+  await store.editActiveMemory('needle in active memory')
+
+  const all = store.searchEntries('  NeEdLe  ')
+  assert.equal(all.query, 'NeEdLe')
+  assert.equal(all.limit, 20)
+  assert.equal(all.totalMatches, 3)
+  assert.equal(all.truncated, false)
+  assert.deepEqual(all.entries, [
+    { name: 'facts.md', modified: all.entries[0].modified, matches: [{ line: 2, text: 'Two needle' }] },
+    {
+      name: 'other.md',
+      modified: all.entries[1].modified,
+      matches: [{ line: 1, text: 'needle again' }, { line: 2, text: 'NEEDLE' }],
+    },
+  ])
+  assert.equal(new Date(all.entries[0].modified).toISOString(), all.entries[0].modified)
+
+  const literal = store.searchEntries('a.b')
+  assert.deepEqual(literal.entries, [
+    { name: 'literal.md', modified: literal.entries[0].modified, matches: [{ line: 1, text: 'a.b axb [x]' }] },
+  ])
+
+  const limited = store.searchEntries('needle', 1)
+  assert.equal(limited.totalMatches, 3)
+  assert.equal(limited.truncated, true)
+  assert.deepEqual(limited.entries, [
+    { name: 'facts.md', modified: limited.entries[0].modified, matches: [{ line: 2, text: 'Two needle' }] },
+  ])
+  assert.deepEqual(store.searchEntries('absent'), {
+    query: 'absent',
+    limit: 20,
+    totalMatches: 0,
+    truncated: false,
+    entries: [],
+  })
+  assert.throws(() => store.searchEntries(''), /non-empty string/)
+  assert.throws(() => store.searchEntries('   '), /non-empty string/)
+  assert.throws(() => store.searchEntries(42), /non-empty string/)
+  assert.throws(() => store.searchEntries('needle', 0), /positive integer/)
+  assert.throws(() => store.searchEntries('needle', 1.5), /positive integer/)
+
+  const emptyWorkspace = makeTempDir('dsh-memory-search-')
+  try {
+    const emptyStore = new MemoryStore(emptyWorkspace)
+    assert.deepEqual(emptyStore.searchEntries('anything'), {
+      query: 'anything',
+      limit: 20,
+      totalMatches: 0,
+      truncated: false,
+      entries: [],
+    })
+    assert.equal(existsSync(path.join(emptyWorkspace, '.memory')), false)
+  } finally {
+    removeTempDir(emptyWorkspace)
+  }
+})
+
 test('memory entries reject missing targets, rename conflicts, and bad ranges', async () => {
   assert.throws(() => store.readEntry('missing'), /does not exist/)
   await assert.rejects(store.deleteEntry('missing'), /does not exist/)

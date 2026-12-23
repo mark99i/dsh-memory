@@ -2,8 +2,9 @@
 
 Memory for DeepSeek Harness stored in the workspace itself: a short active
 memory delivered as runtime context, named Markdown memory entries in
-`.memory/`, and six tools to read and change them. A memory entry name is its
-file name; there are no metadata files, index files, etags, or version checks.
+`.memory/`, and seven tools to read, search, and change them. A memory entry
+name is its file name; there are no metadata files, index files, etags, or
+version checks.
 
 The memory concept — active memory plus named memory entries — is based on the
 Agora client: [newo-ether/Agora](https://github.com/newo-ether/Agora). This
@@ -75,6 +76,7 @@ overwriting content. No separate system-prompt section is registered.
 | Tool | Parameters | Result |
 |---|---|---|
 | `memory_list` | none | JSON `{"type":"memory_list","files":[{"name":"facts.md","modified":"..."}]}`; live, content omitted |
+| `memory_search` | `query`; optional `limit` (default 20) | `{type, query, limit, totalMatches, truncated, entries:[{name, modified, matches:[{line, text}]}]}`; literal case-insensitive search over entry lines; active memory is not searched |
 | `memory_read` | `name`; optional `offset` (default 1), `limit` (default 2000) | `{name, modified, offset, totalLines, truncated, lines}`; numbered lines; missing entry is an error |
 | `memory_edit` | `name`, `content`; optional `replaceLines`, `new_name`, `append` | `{created, name, modified, linesReplaced?, appended?}`; create, update, or append; rename in the same call (except with append) |
 | `memory_delete` | `name` | `{deleted: name}`; missing entry is an error |
@@ -140,6 +142,30 @@ or `active memory appended (1 line appended, newline inserted before content; ac
 Appending `"three"` to `"one\ntwo"` yields `"one\ntwo\nthree"` and
 `{lines: 1, newlineInserted: true, totalLines: 3}`.
 
+## Search
+
+`memory_search` searches the contents of memory entries for a literal,
+case-insensitive substring, one line at a time. It does not search active
+memory. `query` is trimmed and must be non-empty; matching is literal, not a
+regular expression.
+
+Results are grouped by entry and sorted by entry name and line number:
+
+```json
+{"type":"memory_search","query":"needle","limit":20,"totalMatches":3,"truncated":false,
+ "entries":[{"name":"facts.md","modified":"...","matches":[{"line":2,"text":"Two needle"}]}]}
+```
+
+`limit` caps the returned matching lines (default 20). `totalMatches` counts
+every matching line, and `truncated` is `true` when more exist than were
+returned; increase `limit` or narrow the query to see more. Matching line text
+is returned without truncation.
+
+The rendered text is grouped by entry, for example:
+`memory search "needle": 3 matching lines`, followed by
+`facts.md (modified ...):` and `2: Two needle`. With no matches it says
+`memory search "absent": no matches in memory entries`.
+
 ## Writes and concurrency
 
 - Each write is serialized per store and uses a temporary file in `.memory/`
@@ -165,8 +191,8 @@ Appending `"three"` to `"one\ntwo"` yields `"one\ntwo\nthree"` and
   before deleting or overwriting content; this is not enforced by the tools.
 - **Privacy.** Memory is plain UTF-8 text in the workspace. Active memory is
   sent to the provider on every run, the index is sent when memory entries
-  exist, and a memory entry body is sent only after `memory_read` (then it
-  remains in history).
+  exist, memory entry content reaches the model after `memory_read`, and
+  matching lines after `memory_search` (then they remain in history).
 - **Host filesystem only.** Memory is stored on the Host at the session's
   working-directory path reported by DSH; it follows a changed directory on the
   next capture, does not follow a non-local execution host, and a directory
@@ -202,7 +228,8 @@ node --test test/*.test.mjs
 ```
 
 The suite covers store semantics (active memory, memory entries, line ranges,
-append and newline handling, renames, atomic writes, serialization),
+append and newline handling, literal search and limits, renames, atomic writes,
+serialization),
 runtime-context freezing, tool execution and rendering, argument validation,
 registration rollback, workspace isolation, plugin lifecycle, and the absence
 of third-party imports. It uses a fake Cordis context; enabling the plugin in a
@@ -214,7 +241,7 @@ live DSH profile is a separate step.
   registration.
 - `store.js` — `MemoryStore`, name/range validation, atomic writes, mutex.
 - `context.js` — `MemoryContext` and block rendering.
-- `tools.js` — `MemoryTools`, the six tool definitions, and model guidance.
+- `tools.js` — `MemoryTools`, the seven tool definitions, and model guidance.
 - `cordis.patch.yml` — bundle row `memory`.
 - `locale/`, `docs/`, `icon.svg` — display metadata and detail documents.
 - `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md` — release, security, and

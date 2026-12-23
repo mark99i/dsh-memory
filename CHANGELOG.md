@@ -2,6 +2,21 @@
 
 Notable changes to **Long-term and active memory** (`dsh-memory`). Versions follow Semantic Versioning.
 
+## [1.2.0] — 2026-12-23
+
+### Added
+
+- `memory_search`: literal, case-insensitive, per-line search across memory
+  entries, grouped by entry; active memory is not searched. `limit` caps
+  returned matching lines (default 20); `totalMatches` and `truncated` report
+  the full match count.
+- Test suite expanded to 43 tests.
+
+### Changed
+
+- Tool descriptions, metadata, README, DETAIL, and specification updated from
+  six to seven tools; the plugin description now mentions search.
+
 ## [1.1.0] — 2026-12-17
 
 ### Added
