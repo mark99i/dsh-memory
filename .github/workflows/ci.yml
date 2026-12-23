@@ -16,8 +16,13 @@ jobs:
         node-version: [22, 24, 26]
     steps:
       - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
+      - name: Install dependencies
+        run: pnpm install --prod
       - name: Run tests
         run: node --test test/*.test.mjs

@@ -6,9 +6,10 @@ Issues and pull requests are welcome.
 
 - Node.js 22 or newer. CI runs the suite on Node.js 22, 24, and 26; the current
   development environment uses Node.js 26.
-- The plugin has no runtime dependencies.
+- Runtime dependencies (`zod`, `@deepseek-ai/schemastery`) are declared; run
+  `pnpm install --prod` once for a local link install.
 - Run `node --test test/*.test.mjs` and check syntax with `node --check` for
-  every module.
+  every module, including `projection.js` and `client.js`.
 - Keep `README.md`, `README.ru.md`, `docs/DETAIL.md`, `docs/DETAIL.ru.md`,
   `locale/*.json`, and `package.json` in sync when behavior changes.
 - Agent-facing tool and parameter descriptions are a contract: do not add

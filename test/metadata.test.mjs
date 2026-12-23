@@ -9,15 +9,20 @@ function readJson(file) {
   return JSON.parse(readFileSync(path.join(root, file), 'utf8'))
 }
 
-test('the manifest describes a Host-only bundle with no third-party dependencies', () => {
+test('the manifest describes the Host and Client bundle with declared dependencies', () => {
   const manifest = readJson('package.json')
   assert.equal(manifest.name, 'dsh-memory')
   assert.equal(manifest.type, 'module')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
-  assert.equal(manifest.dsh.client, undefined)
+  assert.equal(manifest.dsh.client.platform, 'web')
+  assert.equal(manifest.dsh.client.immediately, true)
+  assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-model-selection'))
+  assert.equal(typeof manifest.dependencies.zod, 'string')
+  assert.equal(typeof manifest.dependencies['@deepseek-ai/schemastery'], 'string')
   assert.deepEqual(manifest.engines, { dsh: '*' })
-  assert.equal(manifest.dependencies, undefined)
   assert.equal(manifest.exports['.'], './index.js')
+  assert.equal(manifest.exports['./projection.js'], './projection.js')
+  assert.equal(manifest.exports['./client'], './client.js')
   assert.equal(manifest.exports['./icon'], './icon.svg')
   assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
   for (const required of [
@@ -25,6 +30,8 @@ test('the manifest describes a Host-only bundle with no third-party dependencies
     'store.js',
     'context.js',
     'tools.js',
+    'projection.js',
+    'client.js',
     'cordis.patch.yml',
     'locale/*.json',
     'docs',
@@ -57,7 +64,7 @@ test('both locales carry display metadata and an existing detail document', () =
 })
 
 test('locales, READMEs, and licenses are present for English and Russian', () => {
-  for (const file of ['README.md', 'README.ru.md', 'LICENSE', 'docs/DETAIL.md', 'docs/DETAIL.ru.md']) {
+  for (const file of ['README.md', 'README.ru.md', 'LICENSE', 'docs/DETAIL.md', 'docs/DETAIL.ru.md', 'client.js', 'projection.js']) {
     assert.equal(existsSync(path.join(root, file)), true, `${file} is missing`)
     assert.ok(statSync(path.join(root, file)).size > 0, `${file} is empty`)
   }

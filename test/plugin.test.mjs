@@ -24,6 +24,41 @@ function makeCtx(workspace) {
     warnings: [],
     workspaces: new Map(),
     boundaries: new WeakMap(),
+    agents: [],
+    subagentRoots: new Map(),
+    listeners: new Map(),
+    commands: new Map(),
+    projectionDefinition: undefined,
+    projectionStates: new Map(),
+    projectionListeners: new Set(),
+  }
+  const stateOfProjection = (session) => {
+    if (session === undefined || session === null) return undefined
+    let state = world.projectionStates.get(session)
+    if (state === undefined) {
+      state = world.projectionDefinition.init(session.header ?? { id: session.id }, 0)
+      world.projectionStates.set(session, state)
+    }
+    return state
+  }
+  const notifyProjection = (session) => {
+    for (const listener of world.projectionListeners) {
+      listener(session, [{ key: 'memoryTools' }])
+    }
+  }
+  world.stateOfProjection = stateOfProjection
+  world.notifyProjection = notifyProjection
+  world.emit = (event, payload) => {
+    for (const listener of world.listeners.get(event) ?? []) listener(payload)
+  }
+  world.applyProjectionEvent = (session, event) => {
+    const before = stateOfProjection(session)
+    const after = world.projectionDefinition.apply(before, event)
+    if (after !== before) {
+      world.projectionStates.set(session, after)
+      notifyProjection(session)
+    }
+    return after
   }
   const ctx = {
     logger: { warn: (message) => world.warnings.push(message) },
@@ -35,6 +70,7 @@ function makeCtx(workspace) {
           world.tools.delete(definition.name)
         }
       },
+      getAll: () => [...world.tools.values()],
     },
     systemPrompt: {
       context(definition) {
@@ -63,6 +99,54 @@ function makeCtx(workspace) {
         lastStepBoundary: null,
         lastTurn: 0,
       },
+      list: () => [...world.agents],
+    },
+    subagents: {
+      rootOf: (agent) => world.subagentRoots.get(agent) ?? agent,
+    },
+    sessionProjections: {
+      async register(definition) {
+        world.projectionDefinition = definition
+        return {
+          stateOf: stateOfProjection,
+          async dispose() {},
+        }
+      },
+      onEventChanged(listener) {
+        world.projectionListeners.add(listener)
+        return () => {
+          world.projectionListeners.delete(listener)
+        }
+      },
+    },
+    on(event, listener) {
+      let listeners = world.listeners.get(event)
+      if (listeners === undefined) {
+        listeners = new Set()
+        world.listeners.set(event, listeners)
+      }
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    inject(_names, factory) {
+      const child = {
+        commands: {
+          register(definition) {
+            world.commands.set(definition.name, definition)
+            return () => {
+              world.commands.delete(definition.name)
+            }
+          },
+        },
+      }
+      const dispose = factory(child)
+      return {
+        async dispose() {
+          if (typeof dispose === 'function') await dispose()
+        },
+      }
     },
     effect(execute) {
       const disposer = execute()
@@ -96,12 +180,47 @@ function writeMemoryFile(workspace, name, content) {
   writeFileSync(path.join(dir, name), content, 'utf8')
 }
 
-test('the plugin declares its four services and mounts tools and contexts', () => {
-  assert.deepEqual(inject, ['tools', 'systemPrompt', 'workingDirectory', 'agents'])
+function makeAgent(world, session, { id = session.id, root } = {}) {
+  const agent = {
+    id,
+    session,
+    deniedSets: [],
+    ctx: {
+      tools: {
+        restrict({ deny }) {
+          const set = new Set(deny)
+          agent.deniedSets.push(set)
+          return () => {
+            agent.deniedSets = agent.deniedSets.filter((item) => item !== set)
+          }
+        },
+      },
+      on: () => () => {},
+    },
+  }
+  if (root !== undefined) world.subagentRoots.set(agent, root)
+  world.agents.push(agent)
+  world.emit('agent/created', { agent })
+  return agent
+}
+
+async function executeMemoryCommand(world, agent, rawInput, commandId) {
+  const command = world.commands.get('memory')
+  if (command === undefined) throw new Error('memory command was not registered')
+  world.applyProjectionEvent(agent.session, {
+    type: 'command/run',
+    seq: 1,
+    data: { commandId, name: 'memory', args: rawInput },
+  })
+  return command.handler({ agent, commandId, rawInput })
+}
+
+test('the plugin declares its six services and mounts tools and contexts', async () => {
+  assert.deepEqual(inject, ['tools', 'systemPrompt', 'workingDirectory', 'agents', 'sessionProjections', 'subagents'])
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
 
     assert.deepEqual([...world.tools.keys()], [...MEMORY_TOOL_NAMES])
     for (const definition of world.tools.values()) {
@@ -153,14 +272,14 @@ test('the plugin declares its four services and mounts tools and contexts', () =
   }
 })
 
-test('the runtime contexts follow the turn and are frozen within it', () => {
+test('the runtime contexts follow the turn and are frozen within it', async () => {
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     writeMemoryFile(workspace, '.active.md', 'first\n')
     writeMemoryFile(workspace, 'b.md', 'B')
     writeMemoryFile(workspace, 'a.md', 'A')
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
     const session = { id: 's1' }
     openTurn(world, session, 1)
     const activeText = world.contexts.get(ACTIVE_CONTEXT_NAME).text
@@ -208,7 +327,7 @@ test('the memory tools act on the session workspace and render model-facing text
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
     const session = { id: 's1' }
     const exec = { agent: { session }, signal: new AbortController().signal }
     const tool = (name) => world.tools.get(name)
@@ -306,7 +425,7 @@ test('append mode appends new lines and renders append results', async () => {
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
     const session = { id: 's1' }
     const exec = { agent: { session }, signal: new AbortController().signal }
     const tool = (name) => world.tools.get(name)
@@ -368,7 +487,7 @@ test('memory search groups matches, respects limit, and renders results', async 
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
     const session = { id: 's1' }
     const exec = { agent: { session }, signal: new AbortController().signal }
     const tool = (name) => world.tools.get(name)
@@ -429,12 +548,97 @@ test('memory search groups matches, respects limit, and renders results', async 
   }
 })
 
+test('per-session switch hides memory tools and runtime blocks when off', async () => {
+  const workspace = makeTempDir('dsh-memory-plugin-')
+  try {
+    const { ctx, world, dispose } = makeCtx(workspace)
+    const stop = await apply(ctx)
+    writeMemoryFile(workspace, 'facts.md', 'needle')
+    const session = { id: 'root', header: { id: 'root', cwd: workspace } }
+    const agent = makeAgent(world, session)
+    const activeText = () => world.contexts.get(ACTIVE_CONTEXT_NAME).text({ session })
+    const indexText = () => world.contexts.get(INDEX_CONTEXT_NAME).text({ session })
+
+    assert.match(activeText(), /<active_memory>/)
+    assert.match(indexText(), /facts\.md/)
+    assert.deepEqual(
+      world.projectionDefinition.wire.view(world.stateOfProjection(session)),
+      { enabled: true, pinned: false },
+    )
+    assert.equal(agent.deniedSets.length, 0)
+
+    const status = await executeMemoryCommand(world, agent, '', 'cmd-status')
+    assert.match(status.text, /Memory: enabled/)
+
+    const off = await executeMemoryCommand(world, agent, 'off', 'cmd-off')
+    assert.match(off.text, /Memory disabled for this session/)
+    assert.equal(agent.deniedSets.length, 1)
+    assert.deepEqual([...agent.deniedSets[0]].sort(), [...MEMORY_TOOL_NAMES].sort())
+    assert.equal(activeText(), '')
+    assert.equal(indexText(), '')
+    assert.deepEqual(
+      world.projectionDefinition.wire.view(world.stateOfProjection(session)),
+      { enabled: false, pinned: true },
+    )
+
+    const on = await executeMemoryCommand(world, agent, 'on', 'cmd-on')
+    assert.match(on.text, /Memory enabled for this session/)
+    assert.equal(agent.deniedSets.length, 0)
+    assert.match(activeText(), /<active_memory>/)
+    assert.match(indexText(), /facts\.md/)
+
+    const toggled = await executeMemoryCommand(world, agent, 'toggle', 'cmd-toggle')
+    assert.match(toggled.text, /Memory disabled for this session/)
+    assert.equal(agent.deniedSets.length, 1)
+
+    const invalid = await executeMemoryCommand(world, agent, 'bogus', 'cmd-invalid')
+    assert.equal(invalid.kind, 'error')
+    assert.match(invalid.text, /unknown argument "bogus"/)
+    assert.equal(agent.deniedSets.length, 1)
+
+    await stop()
+    dispose()
+  } finally {
+    removeTempDir(workspace)
+  }
+})
+
+test('subagent sessions inherit the root memory pin', async () => {
+  const workspace = makeTempDir('dsh-memory-plugin-')
+  try {
+    const { ctx, world, dispose } = makeCtx(workspace)
+    const stop = await apply(ctx)
+    writeMemoryFile(workspace, 'facts.md', 'needle')
+    const rootSession = { id: 'root', header: { id: 'root', cwd: workspace } }
+    const rootAgent = makeAgent(world, rootSession)
+    await executeMemoryCommand(world, rootAgent, 'off', 'cmd-root-off')
+    assert.equal(rootAgent.deniedSets.length, 1)
+
+    const childSession = { id: 'child', header: { id: 'child', parentSession: 'root', cwd: workspace } }
+    const childAgent = makeAgent(world, childSession, { root: rootAgent })
+    assert.equal(childAgent.deniedSets.length, 1)
+    assert.equal(world.contexts.get(ACTIVE_CONTEXT_NAME).text({ session: childSession }), '')
+    assert.equal(world.contexts.get(INDEX_CONTEXT_NAME).text({ session: childSession }), '')
+
+    await executeMemoryCommand(world, rootAgent, 'on', 'cmd-root-on')
+    assert.equal(rootAgent.deniedSets.length, 0)
+    assert.equal(childAgent.deniedSets.length, 0)
+    assert.match(world.contexts.get(ACTIVE_CONTEXT_NAME).text({ session: childSession }), /<active_memory>/)
+    assert.match(world.contexts.get(INDEX_CONTEXT_NAME).text({ session: childSession }), /facts\.md/)
+
+    await stop()
+    dispose()
+  } finally {
+    removeTempDir(workspace)
+  }
+})
+
 test('workspace memory is shared by sessions in one workspace and isolated across workspaces', async () => {
   const first = makeTempDir('dsh-memory-plugin-')
   const second = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(first)
-    apply(ctx)
+    await apply(ctx)
     const firstSession = { id: 'first' }
     const sharedSession = { id: 'shared' }
     const secondSession = { id: 'second' }
@@ -462,13 +666,13 @@ test('workspace memory is shared by sessions in one workspace and isolated acros
   }
 })
 
-test('apply can be mounted again after dispose without duplicate registrations', () => {
+test('apply can be mounted again after dispose without duplicate registrations', async () => {
   const workspace = makeTempDir('dsh-memory-plugin-')
   try {
     const { ctx, world, dispose } = makeCtx(workspace)
-    apply(ctx)
+    await apply(ctx)
     dispose()
-    apply(ctx)
+    await apply(ctx)
     assert.equal(world.tools.size, 7)
     assert.equal(world.contexts.size, 2)
     assert.equal(world.sections.size, 0)
@@ -498,18 +702,17 @@ test('a failure while registering tools rolls back earlier registrations', () =>
   assert.deepEqual(active, [])
 })
 
-test('host modules import only Node built-ins and local files', () => {
+test('modules import only Node built-ins, local files, and declared dependencies', () => {
   const root = path.resolve(import.meta.dirname, '..')
   const manifest = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'))
-  assert.equal(manifest.dependencies, undefined)
-  assert.equal(manifest.dsh?.client, undefined)
-  for (const file of ['index.js', 'store.js', 'context.js', 'tools.js']) {
+  const dependencies = new Set(Object.keys(manifest.dependencies ?? {}))
+  for (const file of ['index.js', 'store.js', 'context.js', 'tools.js', 'projection.js']) {
     const source = readFileSync(path.join(root, file), 'utf8')
     for (const match of source.matchAll(/from\s+['"]([^'"]+)['"]/g)) {
       const specifier = match[1]
       assert.ok(
-        specifier.startsWith('node:') || specifier.startsWith('./'),
-        `${file} imports non-local module ${specifier}`,
+        specifier.startsWith('node:') || specifier.startsWith('./') || dependencies.has(specifier),
+        `${file} imports undeclared module ${specifier}`,
       )
     }
   }

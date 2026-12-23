@@ -11,8 +11,11 @@ independent implementation of the same concept and does not include Agora code.
 
 - **`index.js`** — plugin entry. Resolves the workspace per session through
   `ctx.workingDirectory`, caches one `MemoryStore` per workspace, registers the
-  two runtime-context contributions and the seven tools. Everything is registered
-  through `ctx.effect`, so unloading the row removes all contributions.
+  two runtime-context contributions and the seven tools, registers the
+  `memoryTools` projection and `/memory` command, and restricts the tools per
+  agent when the switch is off. Tool/context registrations use `ctx.effect`;
+  the returned async disposer tears down events, command, restrictions, and
+  projection.
 - **`store.js`** — `MemoryStore`, the only owner of `.memory/`. It normalizes
   memory entry names, resolves paths inside the directory, filters and sorts
   memory entries, reads line ranges, applies `replaceLines`, appends content,
@@ -25,6 +28,12 @@ independent implementation of the same concept and does not include Agora code.
 - **`tools.js`** — `MemoryTools`, the seven tool definitions, and the model
   guidance carried by tool and parameter descriptions. Tool bodies validate and
   act only through `MemoryStore`; they never touch files directly.
+- **`projection.js`** — pure `memoryTools` projection: folds stock `command/run`
+  events from `/memory` into `{selection, flip}`, defaulting to on and keeping
+  cached views referentially stable.
+- **`client.js`** — browser module: the "Memory" switch in the
+  `conversation.input.model.options` menu, hidden for subagent sessions and
+  settled through `/memory on|off`.
 
 ## Runtime-context mapping
 
@@ -32,8 +41,8 @@ The plugin registers two `ctx.systemPrompt.context` contributions:
 
 | Name | Order | Required | Content |
 |---|---|---|---|
-| `memory:active` | 130 | yes | `<active_memory>` block; always non-empty for a session |
-| `memory:index` | 140 | yes | `<memory_index>` block; empty string when there are no memory entries |
+| `memory:active` | 130 | yes | `<active_memory>` block while the switch is on; empty string when off or no session |
+| `memory:index` | 140 | yes | `<memory_index>` block while the switch is on; empty string when there are no memory entries or the switch is off |
 
 Both use `interpolate: false`, so literal `{{...}}` in memory is never treated
 as a prompt variable. DSH renders the contributions inside its standard
@@ -42,8 +51,8 @@ as durable conversation state. DSH logs the snapshot after the run's claimed
 user messages; when the contribution text changes, a newer snapshot replaces
 the earlier one. The wrapper adds its own introduction and replacement wording.
 DSH also retains the snapshot across history compaction and re-emits it when
-the retained record is removed; the plugin does not write session events
-itself.
+the retained record is removed; the plugin writes no custom session events
+(the `/memory` pin uses the stock `command/run`).
 
 Freezing uses `ctx.agents.turnBoundaryOf(session)`. When a turn is open, the
 first runtime-context assembly of that turn calls `MemoryContext.capture()`
@@ -52,6 +61,38 @@ The next turn has a new turn number and captures again. Outside an open turn
 the provider reads current state on each call. Capture failures (unreadable
 directory or file) are logged and degrade to empty memory rather than failing
 prompt assembly.
+
+## Per-session switch
+
+The projection is registered under key `memoryTools` (`stateVersion` 1). Its
+state keeps `selection` and the latest `flip`; `stateSchema` and `viewSchema`
+are zod schemas. The `view` returns `{enabled, pinned}`, defaulting to
+`defaultEnabled` (the `Config` field, default `true`); explicit `/memory`
+commands pin `selection` and survive restart, resume, and compaction. Events
+inherited from a fork prefix (`seq < inheritedEventCount`) are ignored, so a
+fork starts unpinned.
+
+The `/memory` command accepts `on`, `off`, `toggle`, or empty for status; it is
+registered through `ctx.inject(['commands'])` and its user-facing text is
+localized. The stock command executor records `command/run` before invoking the
+handler.
+
+Effective availability is the agent's own pin, else its tree root's pin, else
+`defaultEnabled`; `ctx.subagents.rootOf` supplies the root (a missing live root
+falls back to the agent itself). When off:
+
+- `syncAgent` calls `agent.ctx.tools.restrict({ deny })` with every name in
+  `MEMORY_TOOL_NAMES` (adapted to `tools.getAll()` on 0.3.x or live
+  `tools.definitions()` on older registries); `tools/change`, `agent/created`,
+  `agent/disposed`, and an `agent/pre-step` healing check keep the restriction
+  in sync. A re-entrancy latch prevents `restrict()`/dispose feedback loops.
+- Both runtime-context providers return `''`, so neither memory block enters the
+  snapshot.
+- `client.js` hides the switch for subagent sessions; only the root's pin is
+  inherited, while an explicit pin in a child still wins.
+
+The model cannot flip the switch itself; only the user's model-menu switch or
+`/memory` command writes the pin. Existing session history is untouched.
 
 No system-prompt section is registered. Guidance for active memory and memory
 entries — including reading before `replaceLines`, the active-memory heading
@@ -139,22 +180,26 @@ best-effort basis and the operation reports the error.
 
 ## Verification
 
-`node --test test/*.test.mjs` runs 43 tests against a temporary workspace: name
+`node --test test/*.test.mjs` runs 47 tests against a temporary workspace: name
 and range validation, active-memory and memory entry CRUD, append/newline
 semantics, literal search and limits, rename conflicts, listing filters and
 sorting, truncation,
 atomic-write failure behavior, serialized concurrent writes, symlinked-memory
-and non-file-entry rejection, runtime-context freezing, tool
-execution/rendering, argument validation, registration rollback, workspace
-sharing and isolation, plugin lifecycle, and the absence of third-party
-imports. The tests use a fake Cordis context.
+and non-file-entry rejection, runtime-context freezing and withdrawal, the
+`memoryTools` projection and command folding, per-session tool restriction and
+root-pin inheritance, tool execution/rendering, argument validation,
+registration rollback, workspace sharing and isolation, plugin lifecycle, and
+imports limited to Node built-ins, local files, and declared dependencies. The
+tests use a fake Cordis context.
 
-The implementation targets the installed DSH 0.3.0-rc.3 APIs inspected through
+The implementation targets the installed DSH 0.3.0-rc.4 APIs inspected through
 `cordis_inspect` and package sources: `ctx.systemPrompt.context()`,
-`ctx.tools.register()`, `ctx.agents.turnBoundaryOf()`, and
-`ctx.workingDirectory.get()`. Live rendering inside a model request and the
-Plugins detail page require enabling the plugin and opening a session; the unit
-suite does not verify them.
+`ctx.tools.register()`, `ctx.agents.turnBoundaryOf()`, `ctx.agents.list()`,
+`ctx.tools.restrict()`, `ctx.sessionProjections.register()`,
+`ctx.commands.register()`, `ctx.workingDirectory.get()`, and
+`ctx.subagents.rootOf()`. Live rendering inside a model request and the Plugins
+detail page require enabling the plugin and opening a session; the unit suite
+does not verify them.
 
 The context orders `130` and `140` are fixed numbers chosen for gaps in the
 current DSH ordering; `engines.dsh` is `*` per plugin guidance, so recheck those

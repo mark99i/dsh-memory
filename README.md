@@ -4,7 +4,8 @@ Memory for DeepSeek Harness stored in the workspace itself: a short active
 memory delivered as runtime context, named Markdown memory entries in
 `.memory/`, and seven tools to read, search, and change them. A memory entry
 name is its file name; there are no metadata files, index files, etags, or
-version checks.
+version checks. A per-session **Memory** switch in the model menu (default on)
+can hide the tools and both runtime-context blocks for a chat.
 
 The memory concept — active memory plus named memory entries — is based on the
 Agora client: [newo-ether/Agora](https://github.com/newo-ether/Agora). This
@@ -70,6 +71,29 @@ Guidance for both stores lives in the tool descriptions: keep active memory
 short and without a top-level heading, read before using `replaceLines`, and
 ask the user before saving sensitive personal data or before deleting or
 overwriting content. No separate system-prompt section is registered.
+
+## Per-session switch
+
+A **Memory** switch in the model/reasoning menu (Russian UI: **Память**), next
+to Agent Teams and Notes, and the `/memory on|off|toggle` session command
+control availability for the current session. The unpinned default is **on**
+(`defaultEnabled` in the plugin row config, default `true`).
+
+While the switch is off for a session:
+
+- all seven `memory_*` / `active_memory_*` tools leave the model request and
+  stop consuming prompt tokens;
+- neither `<active_memory>` nor `<memory_index>` appears in runtime context.
+
+An explicit choice is pinned to the session: the `/memory` command is recorded
+in the session log as a stock `command/run` event, and the `memoryTools`
+projection derives the selection from it. The pin survives host restarts,
+session resume, and compaction; a forked chat starts unpinned, and only the user
+can flip the switch. Subagent sessions hide the switch and inherit the root
+session's pin; existing session history is untouched.
+
+`/memory` accepts `on`, `off`, `toggle`, or no argument for status;
+user-facing text follows the UI language (English/Russian).
 
 ## Tools
 
@@ -192,7 +216,8 @@ The rendered text is grouped by entry, for example:
 - **Privacy.** Memory is plain UTF-8 text in the workspace. Active memory is
   sent to the provider on every run, the index is sent when memory entries
   exist, memory entry content reaches the model after `memory_read`, and
-  matching lines after `memory_search` (then they remain in history).
+  matching lines after `memory_search` (then they remain in history). When the
+  switch is off, neither block is sent.
 - **Host filesystem only.** Memory is stored on the Host at the session's
   working-directory path reported by DSH; it follows a changed directory on the
   next capture, does not follow a non-local execution host, and a directory
@@ -201,9 +226,10 @@ The rendered text is grouped by entry, for example:
   writes happen only through explicit tool calls or file edits.
 - **No per-chat namespaces, encryption, tags, descriptions, dates, importance,
   embeddings, or semantic search.**
-- **Host-only plugin.** It has no UI, no settings page, and no configuration.
-  Tool calls use DSH's default tool cards; the plugin adds no custom client
-  view.
+- **Host-side memory plus a model-menu switch.** There is no settings page and
+  no custom chat view; tool calls use DSH's default tool cards. A small client
+  module provides the "Memory" switch, and the optional `defaultEnabled` row
+  config controls the unpinned default.
 
 ## Install and enable
 
@@ -215,33 +241,39 @@ and install from there.
 
 From a local checkout: install the directory through Plugin Manager (or
 `plugin_manager` `action: install_bundle` with its absolute path), then toggle
-the `memory` row. There are no runtime dependencies and no configuration step.
+the `memory` row. The package declares `zod` and `@deepseek-ai/schemastery`; a
+local-link install needs `pnpm install --prod` once in the checkout. No
+configuration is required; optionally set `defaultEnabled: false` in the row
+config to start with the switch off.
 
-**Tested with:** DSH 0.3.0-rc.3. `engines.dsh` is `*`; no DSH version is
-required.
+**Tested with:** DSH 0.3.0-rc.3 and 0.3.0-rc.4. `engines.dsh` is `*`; no DSH
+version is required.
 
 ## Testing
 
 ```bash
-for file in index.js store.js context.js tools.js; do node --check "$file"; done
+for file in index.js store.js context.js tools.js projection.js client.js; do node --check "$file"; done
 node --test test/*.test.mjs
 ```
 
 The suite covers store semantics (active memory, memory entries, line ranges,
 append and newline handling, literal search and limits, renames, atomic writes,
-serialization),
-runtime-context freezing, tool execution and rendering, argument validation,
-registration rollback, workspace isolation, plugin lifecycle, and the absence
-of third-party imports. It uses a fake Cordis context; enabling the plugin in a
-live DSH profile is a separate step.
+serialization), runtime-context freezing and withdrawal, the `memoryTools`
+projection, per-session tool restriction and root-pin inheritance, tool
+execution and rendering, argument validation, registration rollback, workspace
+isolation, plugin lifecycle, and imports limited to Node built-ins, local
+files, and declared dependencies. It uses a fake Cordis context; enabling the
+plugin in a live DSH profile is a separate step.
 
 ## Files
 
-- `index.js` — plugin entry: runtime-context registrations and tool
-  registration.
+- `index.js` — plugin entry: runtime-context registrations, tool registration,
+  `/memory` command, projection/restriction wiring.
 - `store.js` — `MemoryStore`, name/range validation, atomic writes, mutex.
 - `context.js` — `MemoryContext` and block rendering.
 - `tools.js` — `MemoryTools`, the seven tool definitions, and model guidance.
+- `projection.js` — `memoryTools` projection: the per-session selection pin.
+- `client.js` — the model-menu "Memory" switch.
 - `cordis.patch.yml` — bundle row `memory`.
 - `locale/`, `docs/`, `icon.svg` — display metadata and detail documents.
 - `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md` — release, security, and

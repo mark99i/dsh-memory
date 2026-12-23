@@ -2,6 +2,27 @@
 
 Notable changes to **Long-term and active memory** (`dsh-memory`). Versions follow Semantic Versioning.
 
+## [1.3.0] — 2026-12-23
+
+### Added
+
+- Per-session **Memory** switch in the model/reasoning menu and the
+  `/memory on|off|toggle` command, on by default (`Config.defaultEnabled`).
+  When off, all seven tools leave the model request and both runtime-context
+  blocks are withdrawn.
+- `memoryTools` session projection pinning the choice from stock
+  `command/run` events; subagent sessions inherit the root pin and hide the
+  switch.
+- Client module (`client.js`), projection (`projection.js`), and declared
+  `zod` / `@deepseek-ai/schemastery` dependencies.
+- Test suite expanded to 47 tests.
+
+### Changed
+
+- `index.js` is now async and wires the projection, `/memory` command, tool
+  restrictions, agent events, and runtime-context withdrawal.
+- README, DETAIL, locale descriptions, and specification document the switch.
+
 ## [1.2.0] — 2026-12-23
 
 ### Added

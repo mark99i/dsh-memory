@@ -1,5 +1,7 @@
-# dsh-memory: active memory in runtime context plus memory_* tools over the
-# workspace's .memory/ directory. The row has no settings and needs no config.
+# dsh-memory: active memory in runtime context, memory_* tools over the
+# workspace's .memory/ directory, and a per-session "Memory" switch
+# (default on) in the model menu with a /memory command. The row needs no
+# config; set defaultEnabled: false in this row to change the unpinned default.
 - insert:
     - id: memory
       name: 'dsh-memory'
